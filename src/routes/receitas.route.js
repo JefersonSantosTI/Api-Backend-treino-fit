@@ -1,44 +1,37 @@
 import express from 'express';
-import { 
-  perguntaReceita, 
-  tornarVip, 
-  obterHistorico, 
+import {
+  perguntaReceita,
+  tornarVip,
+  obterHistorico,
   obterDadosUsuario,
   gerarTreinoIA,
   webhookKiwify,
-  atualizarDadosOnboarding 
+  atualizarDadosOnboarding
 } from '../controllers/receitas.controller.js';
-
-// Importação das novas rotas do ecossistema Personal
-import { 
-  loginGooglePersonal, 
-  listarAlunosDoPersonal, 
-  onboardingAlunoDoPersonal, 
-  aprovarTreinoEDietaDoPersonal 
+import {
+  loginGooglePersonal,
+  listarAlunosDoPersonal,
+  onboardingAlunoDoPersonal,
+  aprovarTreinoEDietaDoPersonal
 } from '../controllers/personal.controller.js';
+import verificarWebhookKiwify from '../middlewares/verificarWebhookKiwify.js';
 
 const router = express.Router();
 
-// ==========================================
-// 🚀 ROTAS ATUAIS (MANTIDAS 100% INTATAS)
-// ==========================================
+// USUÁRIO COMUM (treinofit.app.br)
 router.post('/receitas/perguntar', perguntaReceita);
 router.get('/receitas/historico/:whatsapp', obterHistorico);
 router.get('/usuarios/:whatsapp', obterDadosUsuario);
 router.post('/usuarios/atualizar', atualizarDadosOnboarding);
 router.post('/usuarios/ativar-vip', tornarVip);
 router.post('/usuarios/gerar-treino-ia', gerarTreinoIA);
-router.post('/webhook-aluno', webhookKiwify);
+router.post('/webhook-aluno', verificarWebhookKiwify, webhookKiwify); // ✅ protegido
 
-// ==========================================
-// 🎛️ NOVAS ROTAS PORTAL PERSONAL & ALUNO (ESTILO MFIT)
-// ==========================================
-
-// Autenticação e painel do Personal
+// ⚠️ Rotas antigas que só devolvem respostas vazias ("Em desenvolvimento").
+// As rotas reais estão em aluno.routes.js e personal.routes.js.
+// Se o front não usa mais nenhuma delas, pode apagar este bloco.
 router.post('/personal/auth-google', loginGooglePersonal);
 router.get('/personal/:personalId/alunos', listarAlunosDoPersonal);
-
-// Cadastro de Aluno vindo do link do Personal e Aprovação do Treino
 router.post('/personal/aluno-onboarding', onboardingAlunoDoPersonal);
 router.post('/personal/aprovar-plano', aprovarTreinoEDietaDoPersonal);
 

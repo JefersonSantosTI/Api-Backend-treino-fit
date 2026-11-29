@@ -1,32 +1,112 @@
+import mongoose from 'mongoose';
 import Aluno from '../controllers/Aluno.js';
+import Personal from '../controllers/Personal.js';
 import obterRespostaReceitas from '../services/openai.service.js';
 
+const LIMITE_ALUNOS_TESTE = Number(process.env.LIMITE_ALUNOS_TESTE || 2);
+
+// =========================================================
+// HELPERS
+// =========================================================
+
+// Guarda só dígitos, sem o 55 do Brasil (ex.: "11987654321")
+export const normalizarWhatsapp = (valor) => {
+  const digitos = String(valor || '').replace(/\D/g, '');
+  return digitos.startsWith('55') && digitos.length >= 12 ? digitos.slice(2) : digitos;
+};
+
+// Busca tolerante a formatos antigos ("(11) 98765-4321", "+55...", sem o 9...)
+// Retorna { aluno } ou { ambiguo: true } quando 2+ alunos batem nos 8 últimos dígitos
+const buscarAlunoPorWhatsapp = async (valor) => {
+  const sem55 = normalizarWhatsapp(valor);
+  if (sem55.length < 8) return {};
+
+  const exato = await Aluno.findOne({ whatsapp: { $in: [sem55, `55${sem55}`] } });
+  if (exato) return { aluno: exato };
+
+  // Últimos 8 dígitos, permitindo traços/espaços/parênteses entre eles, ancorado no fim
+  const ultimos8 = sem55.slice(-8).split('').join('\\D*');
+  const candidatos = await Aluno.find({ whatsapp: { $regex: `${ultimos8}\\D*$` } }).limit(2);
+  if (candidatos.length > 1) return { ambiguo: true };
+  return { aluno: candidatos[0] || null };
+};
+
+// Aceita o _id do Personal (padrão) ou, por compatibilidade, googleId/email
+const buscarPersonal = (id) => {
+  if (!id) return null;
+  if (mongoose.isValidObjectId(id)) return Personal.findById(id);
+  return Personal.findOne({ $or: [{ googleId: id }, { email: String(id).toLowerCase() }] });
+};
+
+// 🔒 Trava de plano: personal sem assinatura só pode ter LIMITE_ALUNOS_TESTE alunos
+const verificarPlanoDoPersonal = async (personalId) => {
+  const personal = await buscarPersonal(personalId);
+  if (!personal) return { erro: 400, mensagem: 'Link inválido ou treinador não encontrado.' };
+  if (!personal.assinaturaAtiva) {
+    const total = await Aluno.countDocuments({ personalId: String(personalId) });
+    if (total >= LIMITE_ALUNOS_TESTE) {
+      return { erro: 403, mensagem: 'Limite de alunos do período de teste atingido.', limiteExcedido: true };
+    }
+  }
+  return { personal };
+};
+
+// Monta o texto das medidas para a IA
+const medidasEmTexto = (medidas) => {
+  if (!medidas || Object.keys(medidas).length === 0) return '';
+  const partes = Object.entries(medidas)
+    .filter(([k, v]) => k !== 'percentualGordura' && k !== '_id' && v)
+    .map(([k, v]) => `${k}: ${v}cm`);
+  const bf = medidas.percentualGordura ? `BF estimado: ${medidas.percentualGordura}%. ` : '';
+  return `${bf}${partes.length ? `Perímetros: ${partes.join(', ')}.` : ''}`.trim();
+};
+
+// Gera o plano IA e aplica no documento do aluno (sem salvar)
+const aplicarPlanoIA = async (aluno, observacoes = '') => {
+  const dadosIA = {
+    nome: aluno.nome, peso: aluno.peso, altura: aluno.altura, idade: aluno.idade,
+    meta: aluno.objetivo, genero: aluno.genero, nivel: aluno.nivel, diasTreino: aluno.diasTreino,
+    horarioTreino: aluno.horarioTreino, restricoes: aluno.restricoes, lesoes: aluno.lesoes,
+    percentualGordura: aluno.medidas?.percentualGordura,
+  };
+  const textoMedidas = medidasEmTexto(aluno.medidas);
+  const mensagens = [{
+    role: 'user',
+    content: [textoMedidas && `Medidas atuais: ${textoMedidas}`, observacoes].filter(Boolean).join('\n') || `Plano completo para ${aluno.nome}.`,
+  }];
+
+  const plano = await obterRespostaReceitas(mensagens, dadosIA, 'personal_ia');
+
+  if (plano.treinoSemanal?.length) aluno.treinoSemanal = plano.treinoSemanal;
+  if (plano.dieta?.length) aluno.dietaPrescrita = plano.dieta;
+  if (plano.agua) aluno.metaAgua = plano.agua;
+  aluno.resumoIA = plano.resumoTecnico || null;
+  aluno.statusTreino = 'Rascunho IA';
+  return plano;
+};
+
+// =========================================================
+// CRUD / PORTAL
+// =========================================================
 export const criarAluno = async (req, res) => {
   try {
-    // ✅ Agora recebe o personalId do Front-end
     const { nome, whatsapp, objetivo, personalId } = req.body;
-    
-    if (!nome || !whatsapp || !personalId) return res.status(400).json({ mensagem: 'Nome, WhatsApp e Identificação do Treinador são obrigatórios.' });
-    
-    const existe = await Aluno.findOne({ whatsapp });
-    if (existe) return res.status(400).json({ mensagem: 'Este WhatsApp já está cadastrado na assessoria.' });
-
-    // 🔒 TRAVA DE PLANO: Conta quantos alunos ESSE personal específico já tem
-    const totalAlunos = await Aluno.countDocuments({ personalId });
-    
-    // Buscamos o primeiro personal técnico para ver se ele é PRO (Adapte se tiver múltiplos personais)
-    // Aqui usamos uma validação simples de segurança
-    if (totalAlunos >= 2) {
-      // Importe o modelo do Personal no topo se necessário para checar a assinatura
-      // return res.status(403).json({ mensagem: 'Limite de teste atingido', limiteExcedido: true });
+    if (!nome || !whatsapp || !personalId) {
+      return res.status(400).json({ mensagem: 'Nome, WhatsApp e Identificação do Treinador são obrigatórios.' });
     }
 
-    const novoAluno = new Aluno({ 
-      personalId, // ✅ Carimbando o dono (Isolamento)
-      nome, whatsapp, objetivo: objetivo || 'Emagrecimento', statusTreino: 'Pendente', statusConta: 'Ativo',
-      treinoPrescrito: [], dietaPrescrita: [], checkins: []
+    const whats = normalizarWhatsapp(whatsapp);
+    const { aluno: existe } = await buscarAlunoPorWhatsapp(whats);
+    if (existe) return res.status(400).json({ mensagem: 'Este WhatsApp já está cadastrado na assessoria.' });
+
+    const plano = await verificarPlanoDoPersonal(personalId);
+    if (plano.erro) return res.status(plano.erro).json({ mensagem: plano.mensagem, limiteExcedido: plano.limiteExcedido });
+
+    const novoAluno = await Aluno.create({
+      personalId: String(personalId), nome, whatsapp: whats,
+      objetivo: objetivo || 'Emagrecimento', statusTreino: 'Pendente', statusConta: 'Ativo',
+      treinoSemanal: [], dietaPrescrita: [], checkins: []
     });
-    await novoAluno.save();
     res.status(201).json(novoAluno);
   } catch (error) { res.status(500).json({ mensagem: 'Erro ao criar aluno.', erro: error.message }); }
 };
@@ -36,70 +116,46 @@ export const obterAlunosAssessoria = async (req, res) => {
     const { personalId } = req.query;
     if (!personalId) return res.status(400).json({ message: 'Acesso negado. ID do Personal ausente.' });
 
-    // 🔥 A CORREÇÃO: Removemos o .select() daqui!
-    // Agora o MongoDB vai trazer a maleta completa do aluno (Treinos, Dieta, Medidas e Água) para o Front-end.
-    const alunos = await Aluno.find({ personalId })
-      .sort({ updatedAt: -1 });
-      
+    // pushSubscription não precisa ir para o navegador do personal
+    const alunos = await Aluno.find({ personalId }).select('-lembreteAgua.pushSubscription').sort({ updatedAt: -1 });
     res.status(200).json(alunos);
-  } catch (error) { 
-    res.status(500).json({ message: 'Erro.', erro: error.message }); 
+  } catch (error) {
+    res.status(500).json({ message: 'Erro.', erro: error.message });
   }
 };
 
-// =========================================================
-// =========================================================
-// LOGIN DO ALUNO NO PORTAL (Acesso Exclusivo por WhatsApp)
-// =========================================================
-// =========================================================
-// LOGIN DO ALUNO NO PORTAL (Busca Blindada por WhatsApp)
-// =========================================================
+// LOGIN DO ALUNO NO PORTAL (por WhatsApp)
 export const loginAluno = async (req, res) => {
   try {
-    // Aceita tanto ?whatsapp= quanto ?nome= (Caso o celular do aluno tenha cache antigo do site)
     const valorDigitado = req.query.whatsapp || req.query.nome;
+    if (!valorDigitado) return res.status(400).json({ mensagem: 'Parâmetro obrigatório.' });
 
-    if (!valorDigitado) {
-        return res.status(400).json({ mensagem: 'Parâmetro obrigatório.' });
+    const { aluno, ambiguo } = await buscarAlunoPorWhatsapp(valorDigitado);
+    if (ambiguo) {
+      return res.status(409).json({ mensagem: 'Encontramos mais de um cadastro parecido. Digite o número completo com DDD.' });
     }
-
-    // 1. Limpa tudo, deixa só os números que o aluno digitou
-    const whatsLimpo = String(valorDigitado).replace(/\D/g, "");
-
-    // 2. Se o aluno digitou 55 (Brasil) na frente, cria uma versão sem o 55
-    const whatsSem55 = whatsLimpo.startsWith("55") ? whatsLimpo.slice(2) : whatsLimpo;
-
-    // 3. Pega só os 8 últimos números (Ignora o DDD e o dígito 9, pegando a essência do número)
-    const ultimos8Digitos = whatsSem55.slice(-8);
-
-    // 🔥 4. A BUSCA BLINDADA NO BANCO DE DADOS 🔥
-    const alunoEncontrado = await Aluno.findOne({
-        $or: [
-            { whatsapp: whatsLimpo }, // Tenta o número exato
-            { whatsapp: whatsSem55 }, // Tenta sem o 55
-            { whatsapp: { $regex: ultimos8Digitos } } // Tenta achar de qualquer jeito (Ignora traços e parênteses que o Personal pode ter salvo)
-        ]
-    });
-
-    if (!alunoEncontrado) {
+    if (!aluno) {
       return res.status(404).json({ mensagem: 'Aluno não encontrado. Peça para o Personal verificar seu cadastro.' });
     }
-
-    res.status(200).json(alunoEncontrado);
-  } catch (error) { 
+    if (aluno.statusConta === 'Off') {
+      return res.status(403).json({ mensagem: 'Seu acesso está pausado. Fale com seu Personal.' });
+    }
+    res.status(200).json(aluno);
+  } catch (error) {
     console.error("Erro no login:", error);
-    res.status(500).json({ erro: error.message }); 
+    res.status(500).json({ erro: error.message });
   }
 };
 
 export const prescreverTreino = async (req, res) => {
   try {
     const { id } = req.params;
-    const { treinoSemanal, dietaPrescrita, metaAgua } = req.body; 
+    const { treinoSemanal, dietaPrescrita, metaAgua } = req.body;
     const alunoAtualizado = await Aluno.findByIdAndUpdate(
       id,
       { treinoSemanal, dietaPrescrita, metaAgua, statusTreino: 'Enviado' },
-      { returnDocument: 'after' }    );
+      { returnDocument: 'after', runValidators: true }
+    );
     if (!alunoAtualizado) return res.status(404).json({ mensagem: 'Não encontrado.' });
     res.status(200).json(alunoAtualizado);
   } catch (error) { res.status(500).json({ erro: error.message }); }
@@ -108,16 +164,13 @@ export const prescreverTreino = async (req, res) => {
 export const registrarCheckin = async (req, res) => {
   try {
     const { id } = req.params;
-    // ✅ 1. ADICIONADO O FEEDBACK AQUI PARA RECEBER DO FRONT-END
-    const { data, diaSemana, feedback } = req.body; 
-    
-    const aluno = await Aluno.findById(id);
-    if (!aluno) return res.status(404).json({ mensagem: 'Não encontrado.' }); // ✅ CORRIGIDO
-    const jaFezCheckin = aluno.checkins.some(c => c.data === data);
-    if (jaFezCheckin) return res.status(400).json({ mensagem: 'Check-in já realizado.' });
+    const { data, diaSemana, feedback } = req.body;
 
-    // ✅ 2. ENVIANDO O FEEDBACK PARA SER SALVO NO BANCO
-    aluno.checkins.unshift({ data, diaSemana, feedback }); 
+    const aluno = await Aluno.findById(id);
+    if (!aluno) return res.status(404).json({ mensagem: 'Não encontrado.' });
+    if (aluno.checkins.some(c => c.data === data)) return res.status(400).json({ mensagem: 'Check-in já realizado.' });
+
+    aluno.checkins.unshift({ data, diaSemana, feedback });
     await aluno.save();
     res.status(200).json(aluno);
   } catch (error) { res.status(500).json({ erro: error.message }); }
@@ -127,7 +180,8 @@ export const atualizarStatusConta = async (req, res) => {
   try {
     const { id } = req.params;
     const { statusConta } = req.body;
-    const alunoAtualizado = await Aluno.findByIdAndUpdate(id, { statusConta }, { returnDocument: 'after' }); // ✅ CORRIGIDO
+    const alunoAtualizado = await Aluno.findByIdAndUpdate(id, { statusConta }, { returnDocument: 'after', runValidators: true });
+    if (!alunoAtualizado) return res.status(404).json({ mensagem: 'Não encontrado.' });
     res.status(200).json(alunoAtualizado);
   } catch (error) { res.status(500).json({ erro: error.message }); }
 };
@@ -140,140 +194,94 @@ export const deletarAluno = async (req, res) => {
   } catch (error) { res.status(500).json({ erro: error.message }); }
 };
 
-// ✅ ATUALIZADO: Processando a Anamnese de Elite Completa vinda do Link da IA
+// =========================================================
+// MATRÍCULA PELO LINK DO PERSONAL (Anamnese + IA)
+// ✅ Agora o aluno é salvo ANTES da IA. Se a OpenAI falhar, o cadastro
+//    não se perde: fica "Pendente" e o personal usa o Botão Mágico depois.
+// =========================================================
 export const matricularViaLinkIA = async (req, res) => {
   try {
-    const { nome, whatsapp, peso, altura, idade, genero, objetivo, nivel, diasTreino, restricoes, lesoes, personalRef } = req.body;
+    const { nome, whatsapp, peso, altura, idade, genero, objetivo, nivel, diasTreino, horarioTreino, restricoes, lesoes, personalRef } = req.body;
     if (!nome || !whatsapp || !personalRef) return res.status(400).json({ mensagem: "Dados obrigatórios ou link inválido." });
-    
-    const existe = await Aluno.findOne({ whatsapp });
+
+    const whats = normalizarWhatsapp(whatsapp);
+    const { aluno: existe } = await buscarAlunoPorWhatsapp(whats);
     if (existe) return res.status(400).json({ mensagem: "Já possui cadastro." });
 
-    const promptFake = [{ role: "user", content: `Monte o plano completo para o aluno ${nome}.` }];
-    
-    // Injetando os novos parâmetros estruturados na IA Core do Treino Fit
-    const dadosParaIA = { nome, peso, altura, idade, meta: objetivo, genero, nivel, diasTreino, restricoes, lesoes };
-    
-    // O motor gera a estrutura robusta: { treinoSemanal, dieta, agua }
-    const planoGerado = await obterRespostaReceitas(promptFake, dadosParaIA, "personal_ia");
+    const plano = await verificarPlanoDoPersonal(personalRef);
+    if (plano.erro) return res.status(plano.erro).json({ mensagem: plano.mensagem, limiteExcedido: plano.limiteExcedido });
 
     const novoAluno = new Aluno({
-      personalId: personalRef, // ✅ O personalRef que vem do link é o ID do Personal
-      nome, whatsapp, objetivo: objetivo || 'Emagrecimento', statusTreino: 'Rascunho IA', statusConta: 'Ativo',
-      treinoSemanal: planoGerado.treinoSemanal || [], 
-      dietaPrescrita: planoGerado.dieta || [], 
-      metaAgua: planoGerado.agua || 'Calculando...',
-      checkins: [],
-      // Preservando os dados preenchidos no banco de dados para o Personal ler na planilha
-      genero, nivel, diasTreino, restricoes, lesoes, peso, altura, idade
+      personalId: String(personalRef),
+      nome, whatsapp: whats, objetivo: objetivo || 'Emagrecimento',
+      statusTreino: 'Pendente', statusConta: 'Ativo', checkins: [],
+      genero, nivel, diasTreino, horarioTreino, restricoes, lesoes, peso, altura, idade
     });
-    
     await novoAluno.save();
-    res.status(201).json({ mensagem: "Concluído!", aluno: novoAluno });
+
+    try {
+      await aplicarPlanoIA(novoAluno);
+      await novoAluno.save();
+      return res.status(201).json({ mensagem: "Concluído!", aluno: novoAluno });
+    } catch (erroIA) {
+      console.error("⚠️ Matrícula salva, mas a IA falhou:", erroIA.message);
+      return res.status(201).json({
+        mensagem: "Cadastro concluído! Seu personal vai finalizar seu plano em breve.",
+        aluno: novoAluno, planoPendente: true
+      });
+    }
   } catch (error) { res.status(500).json({ erro: error.message }); }
 };
 
-// =========================================================
-// ✅ NOVA FUNÇÃO: ATUALIZA BIOMETRIA E RECALCULA IA (EDICAO PELO PERSONAL)
-// =========================================================
-// =========================================================
-// ✅ ATUALIZADO: SALVA BIOMETRIA E MEDIDAS SEM APAGAR O TREINO MANUAL
-// =========================================================
+// SALVA BIOMETRIA E MEDIDAS SEM APAGAR O TREINO MANUAL
 export const atualizarBiometria = async (req, res) => {
   try {
     const { id } = req.params;
     const novosDados = req.body;
 
     const aluno = await Aluno.findById(id);
-    
-    if (!aluno) {
-      return res.status(404).json({ mensagem: "Aluno não encontrado no banco de dados." });
-    }
+    if (!aluno) return res.status(404).json({ mensagem: "Aluno não encontrado no banco de dados." });
 
-    // Atualiza apenas os dados cadastrais e perímetros biométricos
     aluno.peso = novosDados.peso !== undefined ? novosDados.peso : aluno.peso;
     aluno.altura = novosDados.altura !== undefined ? novosDados.altura : aluno.altura;
     aluno.idade = novosDados.idade !== undefined ? novosDados.idade : aluno.idade;
-    aluno.objetivo = novosDados.meta || novosDados.objetivo || aluno.objetivo; 
+    aluno.objetivo = novosDados.meta || novosDados.objetivo || aluno.objetivo;
     aluno.nivel = novosDados.nivel || aluno.nivel;
     aluno.diasTreino = novosDados.diasTreino || aluno.diasTreino;
-    aluno.restricoes = novosDados.restricoes || aluno.restricoes;
-    aluno.lesoes = novosDados.lesoes || aluno.lesoes;
+    aluno.horarioTreino = novosDados.horarioTreino ?? aluno.horarioTreino;
+    // ?? permite o personal APAGAR uma restrição/lesão (string vazia); com || isso não era possível
+    aluno.restricoes = novosDados.restricoes ?? aluno.restricoes;
+    aluno.lesoes = novosDados.lesoes ?? aluno.lesoes;
     aluno.genero = novosDados.genero || aluno.genero;
 
     if (novosDados.medidas) {
-      aluno.medidas = novosDados.medidas; 
+      aluno.medidas = novosDados.medidas;
+      aluno.markModified('medidas'); // Mixed precisa disso para salvar alterações internas
     }
 
     await aluno.save();
-    res.status(200).json(aluno); // Retorna com sucesso apenas salvando os perímetros
+    res.status(200).json(aluno);
   } catch (error) {
     console.error("Erro ao salvar biometria:", error);
     res.status(500).json({ erro: error.message });
   }
 };
 
-// =========================================================
-// ✅ NOVA FUNÇÃO: EXCLUSIVA DO BOTÃO MÁGICO IA (PREENCHIMENTO AUTOMÁTICO)
-// =========================================================
-// ✅ NOVA FUNÇÃO: EXCLUSIVA DO BOTÃO MÁGICO IA (PREENCHIMENTO AUTOMÁTICO)
+// BOTÃO MÁGICO IA (personal) — aceita req.body.observacoes (ex.: "aluno trabalha à noite")
 export const gerarPlanoIAPersonal = async (req, res) => {
   try {
     const { id } = req.params;
     const aluno = await Aluno.findById(id);
-    
-    if (!aluno) {
-      return res.status(404).json({ mensagem: "Aluno não encontrado." });
-    }
+    if (!aluno) return res.status(404).json({ mensagem: "Aluno não encontrado." });
 
-    // 🔥 FORMATADOR DE MEDIDAS PARA A IA ENTENDER 🔥
-    let textoMedidas = "Nenhuma medida extra registrada.";
-    if (aluno.medidas && Object.keys(aluno.medidas).length > 0) {
-        textoMedidas = `BF (Percentual de Gordura Estimado): ${aluno.medidas.percentualGordura || 'N/A'}%.\nPerímetros: `;
-        for (const [key, value] of Object.entries(aluno.medidas)) {
-            if (key !== 'percentualGordura' && key !== '_id' && value) {
-                textoMedidas += `${key}: ${value}cm, `;
-            }
-        }
-    }
-
-    // Monta o payload injetando as medidas corporais mastigadas
-    const payloadIA = {
-      nome: aluno.nome,
-      peso: aluno.peso,
-      altura: aluno.altura,
-      idade: aluno.idade,
-      meta: aluno.objetivo,
-      genero: aluno.genero || "Masculino",
-      nivel: aluno.nivel,
-      diasTreino: aluno.diasTreino,
-      restricoes: aluno.restricoes,
-      lesoes: aluno.lesoes,
-      medidasCorporaisTexto: textoMedidas // Enviando em texto puro
-    };
-
-    // A IA recebe a instrução para calcular Água e Dieta baseada no BF%
-    const promptFake = [{ 
-      role: "user", 
-      content: `Recalcule o plano completo para o aluno ${aluno.nome}.
-      DADOS CORPORAIS EXATOS: ${textoMedidas}.
-      Baseado no Percentual de Gordura (BF) e nos perímetros acima, recalcule a quantidade de Água diária necessária e crie uma dieta hiper-específica para a meta dele. Se o BF estiver alto, corte carboidratos simples.` 
-    }];
-    
-    // Dispara o motor da OpenAI
-    const novaPrescricaoIA = await obterRespostaReceitas(promptFake, payloadIA, "personal_ia");
-
-    aluno.treinoSemanal = novaPrescricaoIA.treinoSemanal || aluno.treinoSemanal;
-    aluno.dietaPrescrita = novaPrescricaoIA.dieta || aluno.dietaPrescrita;
-    aluno.metaAgua = novaPrescricaoIA.agua || aluno.metaAgua;
-    aluno.statusTreino = "Rascunho IA"; 
-
+    await aplicarPlanoIA(aluno, String(req.body?.observacoes || '').slice(0, 1000));
     await aluno.save();
 
     res.status(200).json({
       treinoSemanal: aluno.treinoSemanal,
       dietaPrescrita: aluno.dietaPrescrita,
-      metaAgua: aluno.metaAgua
+      metaAgua: aluno.metaAgua,
+      resumoIA: aluno.resumoIA
     });
   } catch (error) {
     console.error("Erro Crítico no Botão Mágico IA:", error);
@@ -281,113 +289,91 @@ export const gerarPlanoIAPersonal = async (req, res) => {
   }
 };
 
-// No aluno.controller.js
 export const configurarLembreteAgua = async (req, res) => {
   try {
     const { id } = req.params;
     const { ativo, horaInicio, horaFim, intervaloHoras, tipoFrequencia, subscription } = req.body;
 
-    // ✨ SOLUÇÃO: Usamos notação de ponto para não apagar o pushSubscription que já está no banco
-    const updateFields = { 
-      'lembreteAgua.ativo': ativo, 
-      'lembreteAgua.horaInicio': Number(horaInicio), 
-      'lembreteAgua.horaFim': Number(horaFim), 
+    const updateFields = {
+      'lembreteAgua.ativo': Boolean(ativo),
+      'lembreteAgua.horaInicio': Number(horaInicio),
+      'lembreteAgua.horaFim': Number(horaFim),
       'lembreteAgua.intervaloHoras': Number(intervaloHoras),
       'lembreteAgua.tipoFrequencia': tipoFrequencia || 'Definitivo'
     };
-
-    if (subscription) {
-      updateFields['lembreteAgua.pushSubscription'] = subscription;
-    }
+    if (subscription?.endpoint) updateFields['lembreteAgua.pushSubscription'] = subscription;
 
     const alunoAtualizado = await Aluno.findByIdAndUpdate(
-      id, 
-      { $set: updateFields }, 
-      { returnDocument: 'after' }    );
+      id, { $set: updateFields }, { returnDocument: 'after', runValidators: true }
+    );
+    if (!alunoAtualizado) return res.status(404).json({ mensagem: 'Aluno não encontrado.' });
     res.status(200).json(alunoAtualizado);
   } catch (error) {
     res.status(500).json({ erro: error.message });
   }
 };
 
-// =========================================================
-// ✅ FUNÇÃO RESTAURADA: RESPONDER AO CHECK-IN DO ALUNO
-// =========================================================
 export const responderCheckin = async (req, res) => {
   try {
     const { id } = req.params;
     const { dataCheckin, resposta } = req.body;
-    
+
     const aluno = await Aluno.findById(id);
     if (!aluno) return res.status(404).json({ mensagem: 'Aluno não encontrado.' });
 
-    // Localiza o check-in específico pelo dia
     const checkin = aluno.checkins.find(c => c.data === dataCheckin);
     if (!checkin) return res.status(404).json({ mensagem: 'Check-in não encontrado.' });
 
-    // Injeta a resposta do Personal e salva
     checkin.respostaPersonal = resposta;
     await aluno.save();
-    
     res.status(200).json(aluno);
-  } catch (error) { 
+  } catch (error) {
     console.error("Erro ao responder check-in:", error);
-    res.status(500).json({ erro: error.message }); 
+    res.status(500).json({ erro: error.message });
   }
 };
 
-// Adicione esta função nova:
-// Substitua o código que você colou no final do aluno.controller.js por este:
-
-// ✅ NOVA FUNÇÃO: SALVA A PROGRESSÃO DE CARGA DIRETO NO MODEL ALUNO
 export const salvarProgressaoCarga = async (req, res) => {
   try {
-      const { alunoId, exercicioNome, carga, esforco } = req.body;
+    const { alunoId, exercicioNome, carga, esforco } = req.body;
+    const cargaNum = Number(String(carga ?? '').replace(',', '.'));
+    if (!alunoId || !exercicioNome || !Number.isFinite(cargaNum)) {
+      return res.status(400).json({ erro: "Informe aluno, exercício e uma carga numérica." });
+    }
 
-      // Chama direto o Model Aluno (que já está importado lá no topo do seu arquivo!)
-      const alunoAtualizado = await Aluno.findByIdAndUpdate(
-          alunoId, 
-          {
-              $push: { 
-                  historicoCargas: {
-                      data: new Date(),
-                      exercicio: exercicioNome,
-                      carga: carga,
-                      esforco: esforco
-                  }
-              }
-          },
-          { returnDocument: 'after' }      );
+    const alunoAtualizado = await Aluno.findByIdAndUpdate(
+      alunoId,
+      {
+        $push: {
+          historicoCargas: {
+            $each: [{ data: new Date(), exercicio: exercicioNome, carga: cargaNum, esforco }],
+            $slice: -1000 // guarda os 1000 registros mais recentes (documento não cresce sem limite)
+          }
+        }
+      },
+      { returnDocument: 'after' }
+    );
+    if (!alunoAtualizado) return res.status(404).json({ erro: "Aluno não encontrado no banco de dados." });
 
-      if (!alunoAtualizado) {
-          return res.status(404).json({ erro: "Aluno não encontrado no banco de dados." });
-      }
-
-      return res.status(200).json({ mensagem: "Carga salva com sucesso!" });
-      
+    return res.status(200).json({ mensagem: "Carga salva com sucesso!" });
   } catch (erro) {
-      console.error("Erro ao salvar carga:", erro);
-      return res.status(500).json({ erro: "Falha ao salvar a carga." });
+    console.error("Erro ao salvar carga:", erro);
+    return res.status(500).json({ erro: "Falha ao salvar a carga." });
   }
 };
 
-// =========================================================
-// ✅ FUNÇÃO RESTAURADA: SALVAR ASSINATURA PUSH (NOTIFICAÇÃO)
-// =========================================================
 export const salvarAssinaturaPush = async (req, res) => {
   try {
     const { id } = req.params;
     const { subscription } = req.body;
-    
+    if (!subscription?.endpoint) return res.status(400).json({ erro: "Assinatura inválida." });
+
     await Aluno.findByIdAndUpdate(id, {
       'lembreteAgua.pushSubscription': subscription,
       'lembreteAgua.ativo': true
     });
-    
     res.status(200).json({ mensagem: "Assinatura salva com sucesso!" });
-  } catch (error) { 
-    res.status(500).json({ erro: error.message }); 
+  } catch (error) {
+    res.status(500).json({ erro: error.message });
   }
 };
-
-// ATENÇÃO: Adicione 'salvarProgressaoCarga' no module.exports no final do arquivo!

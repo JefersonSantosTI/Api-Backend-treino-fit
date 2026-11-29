@@ -1,13 +1,12 @@
 import express from "express";
-// ✅ ATUALIZADO: Importamos o processarWebhookKiwify junto com o autenticarPersonal
-import { autenticarPersonal, processarWebhookKiwify } from "../controllers/personal.controller.js"; 
+import { autenticarPersonal, processarWebhookKiwify } from "../controllers/personal.controller.js";
+import verificarWebhookKiwify from "../middlewares/verificarWebhookKiwify.js";
 
 const router = express.Router();
 
-// ✅ Cria a ponte que o Front-end precisa para o login funcionar
 router.post("/personal/auth", autenticarPersonal);
 
-// ✅ NOVA ROTA: O recebedor invisível dos pagamentos da Kiwify
-router.post('/webhook-personal', processarWebhookKiwify);
+// ✅ Agora protegido: sem chave/assinatura válida, ninguém libera assinatura de graça
+router.post('/webhook-personal', verificarWebhookKiwify, processarWebhookKiwify);
 
 export default router;
