@@ -78,8 +78,10 @@ async function enviarParaAluno(aluno, agora) {
     await Aluno.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.ultimoEnvio": agora } });
     return "ok";
   } catch (err) {
-    // 404/410 = assinatura não existe mais. Limpa para o app pedir permissão de novo.
-    if (err.statusCode === 404 || err.statusCode === 410) {
+    // 404/410 = assinatura não existe mais.
+    // 401/403 = assinatura criada com as chaves VAPID ANTIGAS (nunca mais vai funcionar).
+    // Limpa para o app pedir permissão de novo.
+    if ([401, 403, 404, 410].includes(err.statusCode)) {
       await Aluno.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.pushSubscription": null } });
       console.warn(`🧹 [Água] Assinatura expirada removida: ${aluno.nome}`);
       return "expirada";

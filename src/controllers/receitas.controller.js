@@ -3,6 +3,19 @@ import obterRespostaReceitas from "../services/openai.service.js";
 import gerarDadosTreino from "../services/geradorTreinoIA.js";
 
 const MAX_HISTORICO = 40; // mensagens guardadas no banco por usuário
+// Mensagens grátis no chat (o front mostra 5 + a mensagem automática de boas-vindas)
+const LIMITE_CHAT_GRATIS = Number(process.env.LIMITE_CHAT_GRATIS || 6);
+
+// VIP vale só até a data de expiração
+const vipAtivo = (user) => Boolean(user?.pago) && (!user.expiraEm || new Date(user.expiraEm) > new Date());
+
+// Converte o treino salvo (texto JSON) para a lista de dias que o front espera
+const treinoSalvoEmLista = (user) => {
+  try {
+    const t = JSON.parse(user?.treinoCustomizado || "null");
+    return Array.isArray(t?.treinoSemanal) ? t.treinoSemanal : null;
+  } catch { return null; }
+};
 
 const limparWhats = (v) => String(v || "").replace(/\D/g, "").trim();
 const buscarUsuario = async (whats) =>
@@ -18,7 +31,7 @@ const montarPerfil = (perfilExtraido = {}, user = {}) => ({
   genero: perfilExtraido.genero || user.genero || "Masculino",
   nivel: perfilExtraido.nivel || user.nivel || "Intermediário",
   diasTreino: perfilExtraido.diasTreino || user.diasTreino || "5",
-  horarioTreino: perfilExtraido.horarioTreino || "",
+  horarioTreino: perfilExtraido.horarioTreino || user.horarioTreino || "",
   restricoes: perfilExtraido.restricoes || user.restricoes || "Nenhuma",
   lesoes: perfilExtraido.lesoes || user.lesoes || "Nenhuma",
 });
@@ -35,11 +48,20 @@ export const perguntaReceita = async (req, res) => {
     let user = await buscarUsuario(whatsLimpo);
     if (!user) user = new Usuario({ WhatsApp: whatsLimpo, nome: "Guerreiro(a)", pago: false, historico: [] });
 
+    // 🔒 Limite do plano grátis TAMBÉM no servidor (no front dá para burlar e gastar sua OpenAI)
+    const msgsDoUsuario = (user.historico || []).filter((h) => h.role === "user").length;
+    if (!vipAtivo(user) && msgsDoUsuario >= LIMITE_CHAT_GRATIS) {
+      return res.json({
+        resposta: "🔒 Você usou todas as mensagens do teste grátis. Assine o Plano VIP para continuar com dietas ilimitadas e o Mentor de Treino IA!",
+        limiteAtingido: true,
+      });
+    }
+
     const perfil = montarPerfil(perfilExtraido, user);
 
     // ✅ Salva os dados do quiz no usuário: na próxima conversa a IA já sabe tudo
     if (perfilExtraido) {
-      for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "restricoes", "lesoes"]) {
+      for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "restricoes", "lesoes"]) {
         if (perfilExtraido[campo]) user[campo] = String(perfilExtraido[campo]);
       }
       for (const campo of ["peso", "altura", "idade"]) {
@@ -109,13 +131,23 @@ export const obterDadosUsuario = async (req, res) => {
       return res.status(200).json({ nome: "Guerreiro(a)", peso: 0, altura: 0, idade: 25, meta: "Emagrecimento", pago: false, novo: true });
     }
 
+    // ✅ Agora devolve TUDO que o App.jsx lê (antes gênero, nível, dias, restrições,
+    // lesões e o treino IA nunca voltavam e o app usava valores padrão)
     return res.status(200).json({
       nome: usuario.nome || "Guerreiro",
       peso: usuario.peso || usuario.dadosBiometricos?.peso || 0,
       altura: usuario.altura || usuario.dadosBiometricos?.altura || 0,
       idade: usuario.idade || usuario.dadosBiometricos?.idade || 25,
       meta: usuario.meta || usuario.dadosBiometricos?.meta || "Emagrecimento",
-      pago: usuario.pago || false,
+      genero: usuario.genero || "Masculino",
+      nivel: usuario.nivel || "Intermediário",
+      diasTreino: usuario.diasTreino || "5",
+      horarioTreino: usuario.horarioTreino || "",
+      restricoes: usuario.restricoes || "",
+      lesoes: usuario.lesoes || "",
+      treinoIA: treinoSalvoEmLista(usuario),
+      pago: vipAtivo(usuario),
+      expiraEm: usuario.expiraEm || null,
     });
   } catch (err) {
     return res.status(500).json({ erro: "Erro interno" });
@@ -129,9 +161,15 @@ export const atualizarDadosOnboarding = async (req, res) => {
     const whatsappLimpo = limparWhats(whatsapp);
     if (!whatsappLimpo) return res.status(400).json({ erro: "WhatsApp obrigatório" });
 
+    const campos = { nome, peso: Number(peso), altura: Number(altura), idade: Number(idade), meta, WhatsApp: whatsappLimpo };
+    // ✅ Antes só nome/peso/altura/idade/meta eram salvos: o resto do quiz se perdia
+    for (const campo of ["genero", "nivel", "diasTreino", "horarioTreino", "restricoes", "lesoes"]) {
+      if (req.body[campo] !== undefined) campos[campo] = String(req.body[campo] ?? "").slice(0, 500);
+    }
+
     const usuario = await Usuario.findOneAndUpdate(
       { WhatsApp: whatsappLimpo },
-      { $set: { nome, peso: Number(peso), altura: Number(altura), idade: Number(idade), meta, WhatsApp: whatsappLimpo } },
+      { $set: campos },
       { upsert: true, returnDocument: "after" }
     );
     res.status(200).json({ mensagem: "Sucesso", usuario });
@@ -193,8 +231,18 @@ export const webhookKiwify = async (req, res) => {
     if (emailCliente) filtros.push({ email: emailCliente });
     if (!filtros.length) return res.status(200).send("OK - Sem identificação do cliente");
 
+    // ✅ Validade conforme o plano comprado (antes todo mundo ganhava 365 dias)
+    // Os 3 planos são o mesmo produto ("TREINO FIT"), então o nome não diferencia.
+    // Usamos o PREÇO do plano (em centavos) que a Kiwify manda em Commissions.product_base_price.
+    const nomeProduto = String(req.body.Product?.product_name || req.body.Product?.name || "").toLowerCase();
+    const precoCentavos = Number(req.body.Commissions?.product_base_price || 0);
+    const PLANOS_POR_PRECO = { 5370: 92, 7140: 183, 9480: 365 }; // Trimestral R$53,70 | Semestral R$71,40 | Anual R$94,80
+    const diasPlano = PLANOS_POR_PRECO[precoCentavos]
+      || (/trimestr/.test(nomeProduto) ? 92 : /semestr/.test(nomeProduto) ? 183 : /mensal/.test(nomeProduto) ? 31 : 365);
+    if (libera) console.log(`💳 [Kiwify] Plano: R$${(precoCentavos / 100).toFixed(2)} -> ${diasPlano} dias de VIP`);
+
     const atualizacao = libera
-      ? { pago: true, dataPagamento: new Date(), expiraEm: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000), ...(emailCliente && { email: emailCliente }) }
+      ? { pago: true, dataPagamento: new Date(), expiraEm: new Date(Date.now() + diasPlano * 24 * 60 * 60 * 1000), ...(emailCliente && { email: emailCliente }) }
       : { pago: false };
 
     const usuario = await Usuario.findOneAndUpdate({ $or: filtros }, { $set: atualizacao }, { returnDocument: "after" });
@@ -209,7 +257,10 @@ export const webhookKiwify = async (req, res) => {
     if (libera) {
       try {
         const io = req.app.get("io");
-        for (const sala of [usuario.email, usuario.WhatsApp].filter(Boolean)) {
+        // O front entra na sala com o WhatsApp SEM o 55; mandamos para todas as variações
+        const zap = String(usuario.WhatsApp || "");
+        const zapSem55 = zap.startsWith("55") && zap.length >= 12 ? zap.slice(2) : zap;
+        for (const sala of [...new Set([usuario.email, zap, zapSem55].filter(Boolean))]) {
           io.to(sala).emit("pagamento_aprovado", { status: "sucesso", tipo: "aluno" });
         }
       } catch (err) {
