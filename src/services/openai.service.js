@@ -2,7 +2,7 @@ import { openai, MODELO, gerarJsonValidado } from "./openaiClient.js";
 import gerarDadosTreino from "./geradorTreinoIA.js";
 import {
   normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes, TABELA_ALIMENTOS,
-  schemaDieta, validarDieta, prepararDieta, formatarDietaParaApp, formatarDietaMarkdown,
+  schemaDieta, validarDieta, prepararDieta, ajustarPorcoes, formatarDietaParaApp, formatarDietaMarkdown,
 } from "./calculosNutricionais.js";
 
 // =========================================================
@@ -42,8 +42,8 @@ function blocoMetas(plano, refeicoes) {
 - Calorias do dia: ${plano.calorias} kcal (${plano.estrategia})
 - Proteínas: ${plano.proteinas}g | Carboidratos: ${plano.carboidratos}g | Gorduras: ${plano.gorduras}g
 - Água: ${plano.aguaLitros} L/dia
-- Alvo por refeição:
-${refeicoes.map((r) => `  • ${r.nome}: ~${r.kcal} kcal, ~${r.proteinas}g de proteína`).join("\n")}`;
+- Refeições do dia (horários já definidos pelo sistema):
+${refeicoes.map((r) => `  • ${r.horario} - ${r.nome}: ~${r.kcal} kcal, ~${r.proteinas}g de proteína`).join("\n")}`;
 }
 
 // Estratégia de nutricionista esportivo conforme o objetivo calculado
@@ -91,7 +91,7 @@ ${TABELA_ALIMENTOS}`;
 // - cada opção conferida contra a meta da refeição; se errar, a IA corrige
 // =========================================================
 async function gerarDietaValidada(perfil, plano, { observacoes = "", publico = "personal" } = {}) {
-  const refeicoes = distribuirRefeicoes(plano);
+  const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino);
 
   const system = `Você é o motor nutricional do Treino Fit${publico === "personal" ? ", trabalhando para personal trainers" : ""}.
 Monte o plano alimentar diário em JSON (o formato é validado automaticamente).
@@ -103,10 +103,11 @@ ${estrategiaAlimentar(plano)}
 ${REGRAS_ALIMENTARES}
 
 FORMATO
-- Exatamente ${refeicoes.length} refeições, nesta ordem: ${refeicoes.map((r) => r.nome).join(", ")}.
-- "horario" no formato HH:MM. ${perfil.horarioTreino
-    ? `O treino é às ${perfil.horarioTreino}: posicione pré e pós-treino em volta desse horário (pode renomear a refeição, ex.: "Jantar (Pós-treino)").`
-    : "Horário do treino não informado: considere treino no fim da tarde (~18h) e avise isso em uma das dicas."}
+- Exatamente ${refeicoes.length} refeições, NESTA ORDEM e com ESTES horários e nomes: ${refeicoes.map((r) => `${r.horario} ${r.nome}`).join(" | ")}.
+- ${perfil.horarioTreino
+    ? `O treino é às ${perfil.horarioTreino}. Pré-treino: carboidrato de fácil digestão + um pouco de proteína, pouca gordura e pouca fibra. Pós-treino: carboidrato + proteína em boa quantidade.`
+    : "Horário do treino não informado: monte um dia equilibrado e diga em uma das dicas que o horário do treino deixa o plano mais preciso."}
+- Salada de folhas só no almoço e no jantar.
 - Exatamente 3 opções por refeição. Cada opção deve ficar a no máximo ±10% do alvo de kcal daquela refeição.
 - Em cada opção, liste em "itens" SOMENTE alimentos da tabela, com a quantidade em GRAMAS. O sistema calcula as calorias pela tabela — escolha gramas que somem o alvo.
 - Para unidades, use o peso da unidade: 2 ovos = 100g; 1 pão francês = 50g; 1 banana = 70g.
@@ -122,12 +123,15 @@ ${observacoes ? `<observacoes>\n${String(observacoes).slice(0, 1500)}\n</observa
     nome: "plano_alimentar",
     schema: schemaDieta,
     messages: [{ role: "system", content: system }, { role: "user", content: user }],
-    validar: (d) => validarDieta(prepararDieta(d), plano, refeicoes),
+    validar: (d) => validarDieta(prepararDieta(d, refeicoes), plano, refeicoes),
     temperature: 0.4,
     tentativas: 3,
   });
 
-  return { dieta: prepararDieta(resultado), avisos, refeicoes };
+  // Se ainda sobrou desvio depois das tentativas, o código acerta as gramas
+  const dieta = prepararDieta(avisos.length ? ajustarPorcoes(resultado, refeicoes) : resultado, refeicoes);
+  const restantes = validarDieta(dieta, plano, refeicoes);
+  return { dieta, avisos: restantes, refeicoes };
 }
 
 // =========================================================
@@ -208,7 +212,7 @@ export async function responderChatUsuario(mensagens = [], dadosUsuario = {}) {
   try {
     const perfil = normalizarPerfil(dadosUsuario);
     const plano = calcularPlanoEnergetico(perfil);
-    const refeicoes = distribuirRefeicoes(plano);
+    const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino);
 
     const historico = (mensagens || [])
       .filter((m) => m && (m.role === "user" || m.role === "assistant"))

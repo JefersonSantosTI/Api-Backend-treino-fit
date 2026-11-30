@@ -194,25 +194,99 @@ export function calcularPlanoEnergetico(p) {
 // =========================================================
 // 3) METAS POR REFEIÇÃO (a IA recebe o alvo de cada horário pronto)
 // =========================================================
-const MODELO_6 = [
-  ["Café da manhã", 0.20], ["Lanche da manhã", 0.10], ["Almoço", 0.25],
-  ["Lanche da tarde / Pré-treino", 0.15], ["Jantar", 0.20], ["Ceia", 0.10],
-];
-const MODELO_5 = [
-  ["Café da manhã", 0.20], ["Lanche da manhã", 0.10], ["Almoço", 0.30],
-  ["Lanche da tarde / Pré-treino", 0.15], ["Jantar", 0.25],
-];
-const MODELO_4 = [
-  ["Café da manhã", 0.25], ["Almoço", 0.35], ["Lanche / Pré-treino", 0.15], ["Jantar", 0.25],
-];
+// =========================================================
+// 3) AGENDA DO DIA (horários, nomes, pré e pós-treino) — feita em CÓDIGO
+// A IA não decide mais horários: ela só escolhe os alimentos.
+// =========================================================
+const paraMin = (hhmm) => {
+  const m = String(hhmm || "").match(/^(\d{1,2}):?(\d{2})?$/);
+  return m ? Number(m[1]) * 60 + Number(m[2] || 0) : null;
+};
+const paraHora = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+const arred30 = (min) => Math.round(min / 30) * 30;
 
-// Acima de 2800 kcal: 6 refeições (porções realistas em vez de pratos gigantes)
-export function distribuirRefeicoes(plano) {
-  const modelo = plano.calorias >= 2800 ? MODELO_6 : plano.calorias < 1700 ? MODELO_4 : MODELO_5;
-  return modelo.map(([nome, fracao]) => ({
-    nome,
-    kcal: arred(plano.calorias * fracao, 10),
-    proteinas: Math.round(plano.proteinas * fracao),
+const ACORDAR = 7 * 60;     // 07:00
+const ULTIMA = 22 * 60;     // 22:00 (última refeição possível)
+const ALMOCO = 12 * 60 + 30;
+const JANTAR = 19 * 60 + 30;
+
+function nomePorHorario(min) {
+  if (min < 9 * 60 + 30) return "Café da manhã";
+  if (min < 11 * 60 + 30) return "Lanche da manhã";
+  if (min < 14 * 60 + 30) return "Almoço";
+  if (min < 18 * 60) return "Lanche da tarde";
+  if (min < 21 * 60) return "Jantar";
+  return "Ceia";
+}
+const PESO = { "Café da manhã": 0.20, "Lanche da manhã": 0.11, "Almoço": 0.28, "Lanche da tarde": 0.13, "Jantar": 0.24, "Ceia": 0.10 };
+
+export function montarAgenda(qtdDesejada, horarioTreino) {
+  const T = paraMin(horarioTreino);
+  const refeicoes = []; // { min, papel }
+  const longeDe = (min, gap) => refeicoes.every((r) => Math.abs(r.min - min) >= gap);
+  const noTreino = (min) => T !== null && min > T - 60 && min < T + 45;
+
+  if (T !== null && T >= 5 * 60 && T <= 22 * 60) {
+    // PRÉ-TREINO: refeição principal 1h30–2h30 antes, ou lanche 1h30 antes
+    let pre = [ALMOCO, JANTAR].find((m) => m >= T - 150 && m <= T - 90) ?? T - 90;
+    if (pre >= 5 * 60 + 30) refeicoes.push({ min: arred30(pre), papel: "pre" });
+    // PÓS-TREINO: refeição principal até 2h30 depois, senão lanche ~1h depois
+    let pos = [ALMOCO, JANTAR].find((m) => m >= T + 60 && m <= T + 150) ?? T + 60;
+    if (pos <= ULTIMA) refeicoes.push({ min: arred30(pos), papel: "pos" });
+  }
+  // Refeições principais (se não caírem em cima do treino ou de outra refeição)
+  for (const base of [ALMOCO, JANTAR, ACORDAR]) {
+    if (refeicoes.some((r) => Math.abs(r.min - base) < 120)) continue;
+    const opcoes = [base, base - 30, base + 30, base - 60, base + 60];
+    const ok = opcoes.find((m) => !noTreino(m) && longeDe(m, 120) && m >= 6 * 60 && m <= ULTIMA);
+    if (ok !== undefined) refeicoes.push({ min: ok, papel: "" });
+  }
+  // Completa nos maiores intervalos até chegar na quantidade desejada
+  let seguranca = 10;
+  while (refeicoes.length < qtdDesejada && seguranca--) {
+    const ord = [...refeicoes].sort((a, b) => a.min - b.min);
+    let melhor = null;
+    const limites = [{ min: Math.min(ACORDAR, ord[0].min) - 1 }, ...ord, { min: ULTIMA + 150 }];
+    for (let i = 0; i < limites.length - 1; i++) {
+      const ini = Math.max(limites[i].min, 6 * 60 - 120), fim = limites[i + 1].min;
+      let meio = arred30((ini + fim) / 2);
+      if (meio > ULTIMA) meio = ULTIMA;
+      if (noTreino(meio)) meio = arred30(T + 60);
+      const gap = Math.min(meio - limites[i].min, fim - meio);
+      if (meio >= 6 * 60 && meio <= ULTIMA && longeDe(meio, 120) && (!melhor || gap > melhor.gap)) melhor = { min: meio, gap };
+    }
+    if (!melhor) break;
+    refeicoes.push({ min: melhor.min, papel: "" });
+  }
+  // Se passou da quantidade (dias com pouca caloria), tira lanches sem papel
+  while (refeicoes.length > qtdDesejada) {
+    const idx = refeicoes.findIndex((r) => !r.papel && /Lanche|Ceia/.test(nomePorHorario(r.min)));
+    if (idx < 0) break;
+    refeicoes.splice(idx, 1);
+  }
+
+  return refeicoes
+    .sort((a, b) => a.min - b.min)
+    .map((r, i, lista) => {
+      let base = nomePorHorario(r.min);
+      // Treino bem cedo: o pré vira um lanche leve antes do café (não "dois cafés")
+      if (r.papel === "pre" && nomePorHorario(lista[i + 1]?.min ?? -1) === base) {
+        return { horario: paraHora(r.min), nome: "Lanche leve (Pré-treino)", tipo: "Lanche da manhã", papel: r.papel };
+      }
+      const sufixo = r.papel === "pre" ? " (Pré-treino)" : r.papel === "pos" ? " (Pós-treino)" : "";
+      return { horario: paraHora(r.min), nome: base + sufixo, tipo: base, papel: r.papel };
+    });
+}
+
+export function distribuirRefeicoes(plano, horarioTreino = "") {
+  const qtd = plano.calorias >= 2800 ? 6 : plano.calorias < 1700 ? 4 : 5;
+  const agenda = montarAgenda(qtd, horarioTreino);
+  const pesos = agenda.map((r) => PESO[r.tipo] + (r.papel === "pos" ? 0.04 : 0) + (r.papel === "pre" && /Lanche/.test(r.tipo) ? 0.02 : 0));
+  const total = pesos.reduce((a, b) => a + b, 0);
+  return agenda.map((r, i) => ({
+    ...r,
+    kcal: arred(plano.calorias * pesos[i] / total, 10),
+    proteinas: Math.round(plano.proteinas * pesos[i] / total),
   }));
 }
 
@@ -267,8 +341,8 @@ export const ALIMENTOS = {
   "Tofu":                          A("Proteínas", 64, 6.6, 2.1, 4.0, { max: 250 }),
   "Whey protein":                  A("Proteínas", 400, 80.0, 10.0, 5.0, { un: 30, unNome: ["scoop de whey", "scoops de whey"], max: 40 }),
   // ---------- Laticínios ----------
-  "Leite integral":                A("Laticínios", 61, 2.9, 4.5, 3.2, { max: 400 }),
-  "Leite desnatado":               A("Laticínios", 35, 3.4, 5.0, 0.1, { max: 400 }),
+  "Leite integral":                A("Laticínios", 61, 2.9, 4.5, 3.2, { max: 400, ml: true }),
+  "Leite desnatado":               A("Laticínios", 35, 3.4, 5.0, 0.1, { max: 400, ml: true }),
   "Iogurte natural integral":      A("Laticínios", 51, 4.1, 1.9, 3.0, { un: 170, unNome: ["pote de iogurte natural", "potes de iogurte natural"], max: 340 }),
   "Iogurte natural desnatado":     A("Laticínios", 41, 3.8, 5.8, 0.3, { un: 170, unNome: ["pote de iogurte desnatado", "potes de iogurte desnatado"], max: 340 }),
   "Queijo minas frescal":          A("Laticínios", 264, 17.4, 3.2, 20.2, { max: 60 }),
@@ -386,7 +460,7 @@ function descreverItem({ alimento, gramas }) {
       return `${String(q).replace(".", ",")} ${nome} (${gramas}g)`;
     }
   }
-  return `${gramas}g de ${alimento.charAt(0).toLowerCase()}${alimento.slice(1)}`;
+  return `${gramas}${a?.ml ? "ml" : "g"} de ${alimento.charAt(0).toLowerCase()}${alimento.slice(1)}`;
 }
 
 // Calcula kcal e macros de uma opção A PARTIR DA TABELA (não confia na IA)
@@ -408,16 +482,51 @@ export function calcularOpcao(opcao) {
   };
 }
 
-// Converte a resposta da IA (alimentos + gramas) na dieta com números calculados
-export function prepararDieta(dietaIA) {
+// Converte a resposta da IA (alimentos + gramas) na dieta com números calculados.
+// Se receber a agenda, os horários e nomes vêm dela (a IA não decide).
+export function prepararDieta(dietaIA, agenda = null) {
   return {
-    refeicoes: (dietaIA?.refeicoes || []).map((r) => ({
-      horario: r.horario,
-      nome: r.nome,
-      opcoes: (r.opcoes || []).map((o) => (o.itens ? calcularOpcao(o) : o)),
-    })),
+    refeicoes: (dietaIA?.refeicoes || []).map((r, i) => {
+      const nome = agenda?.[i]?.nome || r.nome;
+      const horario = agenda?.[i]?.horario || r.horario;
+      const principal = /Almoço|Jantar/.test(nome);
+      return {
+        horario, nome,
+        opcoes: (r.opcoes || []).map((o) => {
+          if (!o.itens) return o;
+          // salada de folhas só faz sentido em almoço e jantar
+          const extras = principal ? o.extrasSemCaloria
+            : String(o.extrasSemCaloria || "").split(/\s*\+\s*|,\s*/).filter((x) => x && !/salada|folha/i.test(x)).join(" + ");
+          return calcularOpcao({ ...o, extrasSemCaloria: extras });
+        }),
+      };
+    }),
     dicas: dietaIA?.dicas || [],
   };
+}
+
+// Última garantia: se, depois das tentativas, alguma opção ainda ficou longe da
+// meta, o código ajusta as GRAMAS proporcionalmente (respeitando o máximo de cada alimento).
+export function ajustarPorcoes(dietaIA, metas) {
+  for (const [i, r] of (dietaIA?.refeicoes || []).entries()) {
+    const alvo = metas[i]?.kcal;
+    if (!alvo) continue;
+    for (const o of r.opcoes || []) {
+      if (!o.itens) continue;
+      const atual = calcularOpcao(o).kcal;
+      if (!atual || Math.abs(atual - alvo) / alvo <= 0.10) continue;
+      const fator = alvo / atual;
+      o.itens = o.itens.map((it) => {
+        const a = ALIMENTOS[it.alimento];
+        let g = it.gramas * fator;
+        // ovo, pão, fatias: unidade inteira | banana, maçã, iogurte: meia unidade
+        if (a?.un && a.un >= 30) { const passo = a.un <= 60 ? a.un : a.un / 2; g = Math.max(passo, Math.round(g / passo) * passo); }
+        else g = Math.round(g / 5) * 5;
+        return { ...it, gramas: Math.max(5, Math.min(Math.round(g), a?.max || 400)) };
+      });
+    }
+  }
+  return dietaIA;
 }
 
 // Compatibilidade com a versão anterior (opções que já vêm com kcal/macros)
