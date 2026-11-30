@@ -175,6 +175,7 @@ export const obterDadosUsuario = async (req, res) => {
       restricoes: usuario.restricoes || "",
       lesoes: usuario.lesoes || "",
       treinoIA: treinoSalvoEmLista(usuario),
+      historicoPeso: (usuario.historicoPeso || []).slice(-12),
       plano: usuario.peso ? planoDoUsuario(usuario) : null,
       pago: vipAtivo(usuario),
       expiraEm: usuario.expiraEm || null,
@@ -205,6 +206,86 @@ export const atualizarDadosOnboarding = async (req, res) => {
     res.status(200).json({ mensagem: "Sucesso", usuario, plano: planoDoUsuario(usuario) });
   } catch (err) {
     res.status(500).json({ erro: "Erro ao salvar" });
+  }
+};
+
+// --- 4b. REAVALIAÇÃO (usuário comum) ---
+// O usuário atualiza peso, objetivo, dias, nível e lesões. O sistema recalcula
+// calorias/água, gera um treino novo e devolve o "antes e depois".
+const OBJETIVOS_VALIDOS = ["Emagrecimento", "Hipertrofia", "Manutenção"];
+const kg = (n) => `${Math.abs(n).toFixed(1).replace(".", ",")} kg`;
+
+function sugestaoDaReavaliacao({ meta, imc, variacao, primeira }) {
+  const obj = /emagre/i.test(meta) ? "emagrecimento" : /hipertrof/i.test(meta) ? "hipertrofia" : "manutencao";
+  if (obj === "emagrecimento" && imc < 25) {
+    return `🎉 Você chegou ao peso saudável (IMC ${imc.toFixed(1).replace(".", ",")}). Que tal mudar o objetivo para Manutenção ou Hipertrofia e focar em ganhar músculo?`;
+  }
+  if (primeira && Math.abs(variacao) < 0.3) return "📌 Primeira reavaliação registrada. Na próxima, você vai ver quanto evoluiu.";
+  if (obj === "emagrecimento") {
+    if (variacao <= -0.3) return `🔥 Você perdeu ${kg(variacao)} desde a última avaliação. As calorias foram recalculadas para o novo peso. Continue assim!`;
+    if (variacao >= 0.3) return `⚠️ O peso subiu ${kg(variacao)} desde a última avaliação. A meta foi recalculada: siga o cardápio novo, marque a água todo dia e mantenha os treinos.`;
+    return "⚖️ O peso ficou estável. A meta foi recalculada; capriche na constância do cardápio e dos treinos nas próximas semanas.";
+  }
+  if (obj === "hipertrofia") {
+    if (variacao >= 0.3) return `💪 Você ganhou ${kg(variacao)} desde a última avaliação. Treino e calorias foram atualizados para continuar evoluindo.`;
+    return "⚠️ O peso não subiu desde a última avaliação. As calorias foram recalculadas; garanta todas as refeições do cardápio, principalmente as proteínas.";
+  }
+  return "✅ Plano atualizado para manter o peso e melhorar o condicionamento.";
+}
+
+export const reavaliarUsuario = async (req, res) => {
+  try {
+    const whats = limparWhats(req.body.whatsapp);
+    if (!whats) return res.status(400).json({ erro: "WhatsApp obrigatório." });
+    const user = await buscarUsuario(whats);
+    if (!user || !user.peso) return res.status(404).json({ erro: "Faça o cadastro inicial primeiro." });
+
+    const peso = Number(String(req.body.peso ?? "").replace(",", "."));
+    if (!(peso >= 30 && peso <= 300)) return res.status(400).json({ erro: "Informe um peso válido (em kg)." });
+
+    const sets = { peso };
+    if (OBJETIVOS_VALIDOS.includes(req.body.meta)) sets.meta = req.body.meta;
+    for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "restricoes"]) {
+      if (typeof req.body[campo] === "string") sets[campo] = req.body[campo].slice(0, 500);
+    }
+
+    const antigo = user.toObject();
+    const atualizado = { ...antigo, ...sets };
+    const historico = antigo.historicoPeso || [];
+    const pesoAnterior = historico.length ? historico[historico.length - 1].peso : antigo.peso;
+
+    // Treino novo com o perfil atualizado (mesmo motor do personal)
+    const treino = await gerarDadosTreino(atualizado.meta, montarPerfil({}, atualizado));
+
+    // Na 1ª reavaliação, guarda também o peso do cadastro como ponto de partida
+    const entradas = historico.length ? [] : [{ data: antigo.createdAt || new Date(), peso: antigo.peso, meta: antigo.meta }];
+    entradas.push({ data: new Date(), peso, meta: atualizado.meta });
+
+    await Usuario.updateOne({ _id: user._id }, {
+      $set: { ...sets, treinoCustomizado: JSON.stringify(treino) },
+      $push: { historicoPeso: { $each: entradas, $slice: -100 } },
+    });
+
+    const perfilNovo = normalizarPerfil(montarPerfil({}, atualizado));
+    const planoAntes = planoDoUsuario(antigo), planoDepois = planoDoUsuario(atualizado);
+    const variacao = Number((peso - pesoAnterior).toFixed(1));
+
+    res.status(200).json({
+      antes: { peso: pesoAnterior, meta: antigo.meta, calorias: planoAntes?.calorias, aguaLitros: planoAntes?.aguaLitros },
+      depois: { peso, meta: atualizado.meta, calorias: planoDepois?.calorias, aguaLitros: planoDepois?.aguaLitros },
+      variacao,
+      sugestao: sugestaoDaReavaliacao({
+        meta: atualizado.meta, variacao, primeira: !historico.length,
+        imc: perfilNovo.peso / (perfilNovo.altura * perfilNovo.altura),
+      }),
+      plano: planoDepois,
+      fase: treino.fase,
+      treinoSemanal: treino.treinoSemanal,
+      exerciciosRemovidosPorLesao: treino.exerciciosRemovidosPorLesao,
+    });
+  } catch (err) {
+    console.error("❌ ERRO REAVALIAÇÃO:", err.message);
+    res.status(500).json({ erro: "Não foi possível reavaliar agora. Tente de novo." });
   }
 };
 

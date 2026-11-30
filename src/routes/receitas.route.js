@@ -6,7 +6,8 @@ import {
   obterDadosUsuario,
   gerarTreinoIA,
   webhookKiwify,
-  atualizarDadosOnboarding
+  atualizarDadosOnboarding,
+  reavaliarUsuario
 } from '../controllers/receitas.controller.js';
 import {
   loginGooglePersonal,
@@ -26,6 +27,7 @@ router.get('/usuarios/:whatsapp', obterDadosUsuario);
 router.post('/usuarios/atualizar', atualizarDadosOnboarding);
 router.post('/usuarios/ativar-vip', tornarVip);
 router.post('/usuarios/gerar-treino-ia', gerarTreinoIA);
+router.post('/usuarios/reavaliar', reavaliarUsuario); // ✅ atualiza peso/objetivo e gera treino novo
 router.post('/webhook-aluno', verificarWebhookKiwify, webhookKiwify); // ✅ protegido
 
 // 💧 Contador de água do aluno do personal ("✅ Bebi" no app e na notificação)
