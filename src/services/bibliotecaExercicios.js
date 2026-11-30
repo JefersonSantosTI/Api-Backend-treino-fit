@@ -51,7 +51,7 @@ export function diasDeTreino(frequencia) {
 const RESTRICOES_POR_LESAO = [
   {
     termos: ["joelho", "patela", "menisco", "lca", "ligamento cruzado", "condromalacia"],
-    evitar: ["Agachamento Salto", "Burpees", "Corrida Estacionaria", "Afundo"],
+    evitar: ["Agachamento Salto", "Burpees", "Corrida Estacionaria", "Afundo", "Polichinelos"],
   },
   {
     termos: ["lombar", "coluna", "hernia", "ciatico", "costas", "protrusao"],
@@ -141,6 +141,43 @@ export function schemaTreino(permitidos, dias) {
   };
 }
 
+// =========================================================
+// EQUILÍBRIO DA SEMANA: cada grande grupo precisa aparecer, e o mesmo
+// grupo não pode ser treinado pesado em dois dias seguidos (recuperação).
+// =========================================================
+export const GRUPOS_MUSCULARES = {
+  Peito: ["Supino Reto", "Supino Inclinado", "Crucifixo Reto", "Crucifixo Inclinado", "Flexao Corporal"],
+  Costas: ["Puxada Frontal", "Remada Curvada", "Remada Baixa", "Remada Cavalinho", "Barra Fixa"],
+  Ombros: ["Elevacao Lateral", "Desenvolvimento"],
+  "Pernas (quadríceps)": ["Agachamento Livre", "Leg Press", "Cadeira Extensora", "Afundo"],
+  "Posterior e glúteos": ["Mesa Flexora", "Elevacao Pelvica", "Stiff", "Levantamento Terra"],
+};
+const GRUPOS_GRANDES = ["Peito", "Costas", "Pernas (quadríceps)", "Posterior e glúteos"];
+const contarGrupo = (dia, grupo) => (dia?.exercicios || []).filter((e) => GRUPOS_MUSCULARES[grupo].includes(e.nome)).length;
+
+export function validarEquilibrio(lista, diasEsperados, permitidos) {
+  const erros = [];
+  const minimo = diasEsperados.length >= 3 ? 2 : 1;
+  for (const grupo of Object.keys(GRUPOS_MUSCULARES)) {
+    if (!GRUPOS_MUSCULARES[grupo].some((e) => permitidos.includes(e))) continue; // bloqueado por lesão
+    const min = grupo === "Ombros" ? 1 : minimo;
+    const total = lista.reduce((t, d) => t + contarGrupo(d, grupo), 0);
+    if (total < min) erros.push(`Semana desequilibrada: ${grupo} aparece em ${total} exercício(s); precisa de pelo menos ${min} na semana.`);
+  }
+  // Dias seguidos no calendário (ex.: Segunda e Terça) não podem repetir o mesmo grupo grande com 2+ exercícios
+  const porDia = Object.fromEntries(lista.map((d) => [d.dia, d]));
+  for (let i = 0; i < DIAS_SEMANA.length - 1; i++) {
+    const a = porDia[DIAS_SEMANA[i]], b = porDia[DIAS_SEMANA[i + 1]];
+    if (!a || !b) continue;
+    for (const grupo of GRUPOS_GRANDES) {
+      if (contarGrupo(a, grupo) >= 2 && contarGrupo(b, grupo) >= 2) {
+        erros.push(`${grupo} está pesado em ${a.dia} e ${b.dia} seguidos. Alterne os grupos para dar 48h de recuperação.`);
+      }
+    }
+  }
+  return erros;
+}
+
 export function validarTreino(treino, diasEsperados, permitidos) {
   const erros = [];
   const lista = Array.isArray(treino?.treinoSemanal) ? treino.treinoSemanal : [];
@@ -161,7 +198,17 @@ export function validarTreino(treino, diasEsperados, permitidos) {
       if (!(e.series >= 1 && e.series <= 6)) erros.push(`${e.nome} em ${d.dia}: séries devem ficar entre 1 e 6.`);
     }
   }
+  if (!erros.length) erros.push(...validarEquilibrio(lista, diasEsperados, permitidos));
   return erros;
+}
+
+// Exercícios de carga alta na lombar: repetição alta aumenta o risco (técnica cai com a fadiga)
+const PESADOS = ["Levantamento Terra", "Stiff"];
+function repsSeguras(nome, reps) {
+  const txt = String(reps || "10-12");
+  if (!PESADOS.includes(nome) || /s|min/i.test(txt)) return txt;
+  const maior = Math.max(...(txt.match(/\d+/g) || [10]).map(Number));
+  return maior > 12 ? "8-10" : txt;
 }
 
 // Última barreira antes de salvar no Mongo (evita erro de validação do Schema)
@@ -179,7 +226,7 @@ export function sanitizarTreino(treinoSemanal = [], permitidos = TODOS_EXERCICIO
         .map((e) => ({
           nome: e.nome,
           series: Math.min(Math.max(parseInt(e.series, 10) || 3, 1), 6),
-          reps: String(e.reps || "10-12"),
+          reps: repsSeguras(e.nome, e.reps),
           descanso: String(e.descanso || ""),
           obs: String(e.obs || ""),
         }));

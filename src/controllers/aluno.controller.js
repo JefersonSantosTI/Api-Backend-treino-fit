@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { diaSP, extrairMlDaMeta } from "../services/lembreteAgua.service.js";
 import Aluno from '../controllers/Aluno.js';
 import Personal from '../controllers/Personal.js';
 import obterRespostaReceitas from '../services/openai.service.js';
@@ -302,6 +303,10 @@ export const configurarLembreteAgua = async (req, res) => {
       'lembreteAgua.tipoFrequencia': tipoFrequencia || 'Definitivo'
     };
     if (subscription?.endpoint) updateFields['lembreteAgua.pushSubscription'] = subscription;
+    // Marca quando foi ativado: "Apenas Hoje" desliga à meia-noite e "Mensal" depois de 30 dias
+    if (ativo) updateFields['lembreteAgua.ativadoEm'] = new Date();
+    // Endereço desta API, para o botão "✅ Bebi" da notificação registrar direto aqui
+    updateFields['lembreteAgua.apiBase'] = enderecoDaApi(req);
 
     const alunoAtualizado = await Aluno.findByIdAndUpdate(
       id, { $set: updateFields }, { returnDocument: 'after', runValidators: true }
@@ -370,9 +375,64 @@ export const salvarAssinaturaPush = async (req, res) => {
 
     await Aluno.findByIdAndUpdate(id, {
       'lembreteAgua.pushSubscription': subscription,
-      'lembreteAgua.ativo': true
+      'lembreteAgua.ativo': true,
+      'lembreteAgua.ativadoEm': new Date()
     });
     res.status(200).json({ mensagem: "Assinatura salva com sucesso!" });
+  } catch (error) {
+    res.status(500).json({ erro: error.message });
+  }
+};
+
+// =========================================================
+// 💧 CONTADOR DE ÁGUA DO DIA ("✅ Bebi")
+// O aluno marca no app ou no botão da notificação. O lembrete usa esse
+// número para dividir o que FALTA pelos avisos que ainda restam no dia.
+// =========================================================
+function enderecoDaApi(req) {
+  if (process.env.API_PUBLIC_URL) return process.env.API_PUBLIC_URL.replace(/\/+$/, "");
+  const protocolo = String(req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
+  return `${protocolo}://${req.get("host")}`;
+}
+
+function resumoAgua(aluno, hoje) {
+  const meta = extrairMlDaMeta(aluno.metaAgua);
+  const ml = aluno.aguaHoje?.data === hoje ? aluno.aguaHoje.ml || 0 : 0;
+  return { data: hoje, ml, meta, falta: Math.max(meta - ml, 0), metaBatida: ml >= meta };
+}
+
+export const registrarAguaBebida = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const ml = Math.round(Number(req.body?.ml));
+    // aceita de -1000 (desfazer) a 2000ml por toque
+    if (!Number.isFinite(ml) || ml === 0 || ml < -1000 || ml > 2000) {
+      return res.status(400).json({ erro: "Quantidade inválida." });
+    }
+    const hoje = diaSP(new Date());
+
+    // Mesmo dia: soma. Dia novo: começa do zero.
+    let r = await Aluno.updateOne({ _id: id, "aguaHoje.data": hoje }, { $inc: { "aguaHoje.ml": ml } });
+    if (!r.matchedCount) {
+      r = await Aluno.updateOne({ _id: id }, { $set: { aguaHoje: { data: hoje, ml: Math.max(ml, 0) } } });
+      if (!r.matchedCount) return res.status(404).json({ erro: "Aluno não encontrado." });
+    }
+    const aluno = await Aluno.findById(id).select("metaAgua aguaHoje").lean();
+    if (aluno.aguaHoje.ml < 0) {
+      await Aluno.updateOne({ _id: id }, { $set: { "aguaHoje.ml": 0 } });
+      aluno.aguaHoje.ml = 0;
+    }
+    res.status(200).json(resumoAgua(aluno, hoje));
+  } catch (error) {
+    res.status(500).json({ erro: error.message });
+  }
+};
+
+export const obterAguaHoje = async (req, res) => {
+  try {
+    const aluno = await Aluno.findById(req.params.id).select("metaAgua aguaHoje").lean();
+    if (!aluno) return res.status(404).json({ erro: "Aluno não encontrado." });
+    res.status(200).json(resumoAgua(aluno, diaSP(new Date())));
   } catch (error) {
     res.status(500).json({ erro: error.message });
   }

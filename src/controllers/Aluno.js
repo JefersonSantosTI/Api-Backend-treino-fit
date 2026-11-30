@@ -16,7 +16,8 @@ const RotinaDiariaSchema = new mongoose.Schema({
 
 const RefeicaoSchema = new mongoose.Schema({
   refeicao: { type: String, required: true },
-  opcoes: [{ type: String, required: true }],
+  opcoes: [{ type: String }], // ✅ uma string por opção ("Opção 1: ... → P: 30g | ...")
+  itens: { type: String, default: "" }, // ✅ compatibilidade com planos antigos feitos à mão
   horarioFoco: { type: String, default: "" }
 });
 
@@ -66,7 +67,15 @@ const AlunoSchema = new mongoose.Schema({
     intervaloHoras: { type: Number, default: 2, min: 1, max: 12 },
     tipoFrequencia: { type: String, enum: ['Diário', 'Mensal', 'Definitivo'], default: 'Definitivo' },
     pushSubscription: { type: mongoose.Schema.Types.Mixed, default: null },
-    ultimoEnvio: { type: Date, default: null } // ✅ NOVO: evita notificação duplicada
+    ultimoEnvio: { type: Date, default: null }, // ✅ NOVO: evita notificação duplicada
+    ativadoEm: { type: Date, default: null },   // ✅ NOVO: conta o prazo de "Apenas Hoje" e "Mensal"
+    apiBase: { type: String, default: "" }      // ✅ NOVO: endereço da API para o botão "Bebi" da notificação
+  },
+
+  // ✅ NOVO: quanto o aluno já bebeu HOJE (zera sozinho quando muda o dia)
+  aguaHoje: {
+    data: { type: String, default: "" }, // "AAAA-MM-DD" no fuso de São Paulo
+    ml: { type: Number, default: 0 }
   },
 
   checkins: [CheckinSchema],

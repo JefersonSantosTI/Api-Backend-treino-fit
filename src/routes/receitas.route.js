@@ -14,6 +14,7 @@ import {
   onboardingAlunoDoPersonal,
   aprovarTreinoEDietaDoPersonal
 } from '../controllers/personal.controller.js';
+import { registrarAguaBebida, obterAguaHoje } from '../controllers/aluno.controller.js';
 import verificarWebhookKiwify from '../middlewares/verificarWebhookKiwify.js';
 
 const router = express.Router();
@@ -26,6 +27,10 @@ router.post('/usuarios/atualizar', atualizarDadosOnboarding);
 router.post('/usuarios/ativar-vip', tornarVip);
 router.post('/usuarios/gerar-treino-ia', gerarTreinoIA);
 router.post('/webhook-aluno', verificarWebhookKiwify, webhookKiwify); // ✅ protegido
+
+// 💧 Contador de água do aluno do personal ("✅ Bebi" no app e na notificação)
+router.get('/aluno/:id/agua/hoje', obterAguaHoje);
+router.post('/aluno/:id/agua/bebi', registrarAguaBebida);
 
 // ⚠️ Rotas antigas que só devolvem respostas vazias ("Em desenvolvimento").
 // As rotas reais estão em aluno.routes.js e personal.routes.js.

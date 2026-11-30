@@ -57,13 +57,52 @@ export function mlPorLembrete(metaMl, { horaInicio = 8, horaFim = 22, intervaloH
   return Math.round(metaMl / disparos / 10) * 10;
 }
 
+// Quantos avisos ainda faltam HOJE (contando o da hora atual)
+export function avisosRestantes(cfg, hora) {
+  const ini = Number(cfg.horaInicio ?? 8), fim = Number(cfg.horaFim ?? 22);
+  const dentro = (h) => (ini <= fim ? h >= ini && h <= fim : h >= ini || h <= fim);
+  let n = 0;
+  for (let k = 0; k < 24; k++) {
+    const h = (hora + k) % 24;
+    if (!dentro(h)) break;
+    if (deveDispararAgora(cfg, h)) n += 1;
+  }
+  return n;
+}
+
+// Divide o que FALTA da meta pelos avisos que ainda restam no dia.
+// Se o aluno adiantou, o aviso pede menos; se atrasou, pede um pouco mais (no máx. 750ml de uma vez).
+export function planoDoAviso(metaMl, bebidoHoje, cfg, hora) {
+  const falta = Math.max(Math.round(metaMl - (bebidoHoje || 0)), 0);
+  if (falta === 0) return { ml: 0, falta: 0 };
+  const restantes = Math.max(avisosRestantes(cfg, hora), 1);
+  let ml = Math.ceil(falta / restantes / 50) * 50;
+  ml = Math.min(Math.max(ml, 150), 750, Math.ceil(falta / 50) * 50);
+  return { ml, falta };
+}
+
+// "Apenas Hoje" vale até a meia-noite (horário de SP); "Mensal" vale 30 dias; "Definitivo" não expira
+export const diaSP = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: FUSO }).format(new Date(d));
+export function lembreteExpirou({ tipoFrequencia, ativadoEm } = {}, agora = new Date()) {
+  if (!ativadoEm) return false; // ativado antes desta versão: começa a contar agora
+  if (tipoFrequencia === "Diário") return diaSP(ativadoEm) !== diaSP(agora);
+  if (tipoFrequencia === "Mensal") return agora - new Date(ativadoEm) > 30 * 24 * 60 * 60 * 1000;
+  return false;
+}
+
 const mesmaHora = (a, b) => a && b && Math.abs(new Date(a) - new Date(b)) < 55 * 60 * 1000;
 
-async function enviarParaAluno(aluno, agora) {
+async function enviarParaAluno(aluno, agora, hora) {
   const cfg = aluno.lembreteAgua;
   const primeiroNome = String(aluno.nome || "").split(" ")[0] || "atleta";
-  const ml = mlPorLembrete(extrairMlDaMeta(aluno.metaAgua), cfg);
-  const texto = MENSAGENS[agora.getHours() % MENSAGENS.length](primeiroNome, ml);
+  const meta = extrairMlDaMeta(aluno.metaAgua);
+  const bebido = aluno.aguaHoje?.data === diaSP(agora) ? aluno.aguaHoje.ml || 0 : 0;
+  const { ml, falta } = planoDoAviso(meta, bebido, cfg, hora);
+  if (!ml) return "meta_batida"; // já bebeu tudo hoje: não incomoda
+
+  const restante = falta > ml ? ` Faltam ${(falta / 1000).toFixed(1).replace(".", ",")} L para a meta.` : " Esse é o último gole da meta de hoje! 🏆";
+  const texto = MENSAGENS[hora % MENSAGENS.length](primeiroNome, ml) + restante;
+  const base = (process.env.API_PUBLIC_URL || cfg.apiBase || "").replace(/\/+$/, "");
 
   const payload = JSON.stringify({
     title: "💧 Hora da água",
@@ -71,6 +110,9 @@ async function enviarParaAluno(aluno, agora) {
     icon: "/logo192.png",
     tag: "lembrete-agua",
     url: "/",
+    ml,
+    // Botão "✅ Bebi" (Android/PC). No iPhone o aluno toca na notificação e marca no app.
+    bebiUrl: base ? `${base}/api/aluno/${aluno._id}/agua/bebi` : "",
   });
 
   try {
@@ -104,21 +146,34 @@ export async function processarLembretesDeAgua() {
       statusConta: "Ativo",
       "lembreteAgua.ativo": true,
       "lembreteAgua.pushSubscription": { $ne: null },
-    }).select("nome metaAgua lembreteAgua").lean();
+    }).select("nome metaAgua lembreteAgua aguaHoje").lean();
 
-    const alvos = alunos.filter((a) =>
+    // Desliga quem escolheu "Apenas Hoje"/"Mensal" e já passou do prazo
+    const expirados = alunos.filter((a) => lembreteExpirou(a.lembreteAgua, agora));
+    if (expirados.length) {
+      await Aluno.updateMany({ _id: { $in: expirados.map((a) => a._id) } }, { $set: { "lembreteAgua.ativo": false } });
+      console.log(`⏹️ [Água] Lembretes encerrados pelo prazo escolhido: ${expirados.length}`);
+    }
+    // Quem ativou antes desta versão (sem data) começa a contar a partir de agora
+    const semData = alunos.filter((a) => !a.lembreteAgua.ativadoEm && ["Diário", "Mensal"].includes(a.lembreteAgua.tipoFrequencia));
+    if (semData.length) {
+      await Aluno.updateMany({ _id: { $in: semData.map((a) => a._id) } }, { $set: { "lembreteAgua.ativadoEm": agora } });
+    }
+    const ativos = alunos.filter((a) => !expirados.includes(a));
+
+    const alvos = ativos.filter((a) =>
       MODO_TESTE || (deveDispararAgora(a.lembreteAgua, hora) && !mesmaHora(a.lembreteAgua.ultimoEnvio, agora))
     );
 
     // Envia em lotes de 50 para não travar o servidor
-    const resumo = { ok: 0, expirada: 0, erro: 0 };
+    const resumo = { ok: 0, expirada: 0, erro: 0, meta_batida: 0 };
     for (let i = 0; i < alvos.length; i += 50) {
-      const lote = await Promise.allSettled(alvos.slice(i, i + 50).map((a) => enviarParaAluno(a, agora)));
+      const lote = await Promise.allSettled(alvos.slice(i, i + 50).map((a) => enviarParaAluno(a, agora, hora)));
       lote.forEach((r) => (resumo[r.status === "fulfilled" ? r.value : "erro"] += 1));
     }
 
     if (alvos.length || MODO_TESTE) {
-      console.log(`💧 [Água ${hora}h${MODO_TESTE ? " TESTE" : ""}] candidatos: ${alunos.length} | enviados: ${resumo.ok} | expirados: ${resumo.expirada} | erros: ${resumo.erro}`);
+      console.log(`💧 [Água ${hora}h${MODO_TESTE ? " TESTE" : ""}] candidatos: ${alunos.length} | enviados: ${resumo.ok} | meta já batida: ${resumo.meta_batida} | expirados: ${resumo.expirada} | erros: ${resumo.erro}`);
     }
   } catch (error) {
     console.error("❌ [Água] Erro no processamento:", error.message);

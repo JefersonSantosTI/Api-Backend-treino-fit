@@ -450,14 +450,23 @@ export const schemaDieta = {
 
 const arredQtd = (n) => Math.round(n * 2) / 2; // 0,5 em 0,5
 
+// Ovo, clara, pão, fatias, castanhas: sempre em unidade INTEIRA (ninguém come "4,5 claras")
+function unidadeInteira(item) {
+  const a = ALIMENTOS[item.alimento];
+  if (!a?.un || a.un > 60) return item;
+  return { ...item, gramas: Math.max(1, Math.round(item.gramas / a.un)) * a.un };
+}
+
 function descreverItem({ alimento, gramas }) {
   const a = ALIMENTOS[alimento];
   if (a?.un) {
     const qtd = gramas / a.un;
-    if (qtd >= 0.5 && Math.abs(qtd - arredQtd(qtd)) < 0.15) {
-      const q = arredQtd(qtd);
-      const nome = q > 1 ? a.unNome[1] : a.unNome[0];
-      return `${String(q).replace(".", ",")} ${nome} (${gramas}g)`;
+    const inteiro = Math.round(qtd);
+    // só mostra em unidades quando dá número inteiro ("2 ovos", "1 maçã");
+    // senão mostra em gramas ("255g de iogurte") em vez de "1,5 potes"
+    if (inteiro >= 1 && Math.abs(qtd - inteiro) < 0.1) {
+      const nome = inteiro > 1 ? a.unNome[1] : a.unNome[0];
+      return `${inteiro} ${nome} (${gramas}g)`;
     }
   }
   return `${gramas}${a?.ml ? "ml" : "g"} de ${alimento.charAt(0).toLowerCase()}${alimento.slice(1)}`;
@@ -497,7 +506,7 @@ export function prepararDieta(dietaIA, agenda = null) {
           // salada de folhas só faz sentido em almoço e jantar
           const extras = principal ? o.extrasSemCaloria
             : String(o.extrasSemCaloria || "").split(/\s*\+\s*|,\s*/).filter((x) => x && !/salada|folha/i.test(x)).join(" + ");
-          return calcularOpcao({ ...o, extrasSemCaloria: extras });
+          return calcularOpcao({ ...o, itens: o.itens.map(unidadeInteira), extrasSemCaloria: extras });
         }),
       };
     }),
@@ -519,8 +528,8 @@ export function ajustarPorcoes(dietaIA, metas) {
       o.itens = o.itens.map((it) => {
         const a = ALIMENTOS[it.alimento];
         let g = it.gramas * fator;
-        // ovo, pão, fatias: unidade inteira | banana, maçã, iogurte: meia unidade
-        if (a?.un && a.un >= 30) { const passo = a.un <= 60 ? a.un : a.un / 2; g = Math.max(passo, Math.round(g / passo) * passo); }
+        // ovo, pão, fruta, pote de iogurte: sempre unidade inteira
+        if (a?.un && a.un >= 30) g = Math.max(a.un, Math.round(g / a.un) * a.un);
         else g = Math.round(g / 5) * 5;
         return { ...it, gramas: Math.max(5, Math.min(Math.round(g), a?.max || 400)) };
       });
@@ -552,6 +561,26 @@ function proteinaPrincipal(opcao) {
   return melhor;
 }
 
+// Carnes e peixes "de prato" (ovo, clara, peito de peru e whey ficam de fora)
+const CARNES = Object.keys(ALIMENTOS).filter((n) =>
+  ALIMENTOS[n].grupo === "Proteínas" && !/Ovo|Clara|Peito de peru|Whey|Tofu/.test(n));
+const VEICULOS = Object.keys(ALIMENTOS).filter((n) => ["Bases", "Pães e cereais"].includes(ALIMENTOS[n].grupo));
+
+// Combinações que ninguém come (ex.: iogurte + atum + banana)
+export function combinacaoEstranha(nomeRefeicao, opcao) {
+  if (/almo|jantar/i.test(nomeRefeicao) || !opcao?.itens) return null;
+  const nomes = opcao.itens.map((i) => i.alimento);
+  const carne = nomes.find((n) => CARNES.includes(n));
+  if (!carne) return null;
+  if (nomes.some((n) => /Iogurte|Leite/.test(n))) {
+    return `${carne} não combina com iogurte/leite na mesma refeição. Lanche doce = iogurte/leite + fruta + aveia/castanha; lanche salgado = pão/tapioca/cuscuz + proteína.`;
+  }
+  if (!nomes.some((n) => VEICULOS.includes(n))) {
+    return `${carne} em lanche precisa ir num sanduíche, tapioca, cuscuz, batata ou arroz (não "puro" com fruta).`;
+  }
+  return null;
+}
+
 export function validarDieta(dieta, plano, metasRefeicoes) {
   const erros = [];
   const refeicoes = dieta?.refeicoes || [];
@@ -570,6 +599,8 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
       if (/almo|jantar/i.test(r.nome) && o.itens && !o.itens.some((it) => /Arroz|Feijão|Macarrão|Batata|Mandioca|Cuscuz|Grão|Lentilha|Inhame/.test(it.alimento))) {
         erros.push(`${r.nome}, opção ${j + 1}: inclua uma base (arroz e feijão, ou macarrão/batata/mandioca/cuscuz).`);
       }
+      const estranha = combinacaoEstranha(r.nome, o);
+      if (estranha) erros.push(`${r.nome}, opção ${j + 1}: ${estranha}`);
       const desvio = Math.abs(o.kcal - meta.kcal) / meta.kcal;
       if (desvio > 0.15) {
         erros.push(`${r.nome}, opção ${j + 1}: dá ${o.kcal} kcal pela tabela, mas o alvo é ${meta.kcal} kcal (±15%). ${o.kcal < meta.kcal ? "AUMENTE as gramas ou acrescente alimentos" : "DIMINUA as gramas"}.`);

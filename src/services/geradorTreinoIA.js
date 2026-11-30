@@ -67,7 +67,9 @@ REGRAS OBRIGATÓRIAS
 5. "series": número inteiro de 2 a 5. "reps": faixa ou tempo (ex.: "8-12", "15-20", "40s"). "descanso": ex. "60s".
 6. "obs": 1 frase técnica útil (cadência, amplitude, respiração, ou proteção articular).
 7. Ajuste o volume ao nível: Iniciante = 2-3 séries e técnica; Intermediário = 3-4; Avançado = 4-5 e técnicas avançadas (drop-set, rest-pause) em 1-2 exercícios.
-8. Ênfase: siga o "foco específico" se informado. Se não houver, Feminino = ênfase em glúteos e membros inferiores; Masculino = ênfase em membros superiores — sem negligenciar o restante do corpo.
+8. EQUILÍBRIO DA SEMANA (conferido pelo sistema): peito, costas, quadríceps e posterior/glúteos precisam de pelo menos ${dias.length >= 3 ? 2 : 1} exercício(s) cada na semana, e ombros de pelo menos 1. O MESMO grupo grande não pode ter 2+ exercícios em dois dias SEGUIDOS do calendário (ex.: Segunda e Terça).
+9. Levantamento Terra e Stiff: no máximo 8-12 repetições, mesmo em emagrecimento.
+10. Ênfase: siga o "foco específico" se informado. Se não houver, Feminino = ênfase em glúteos e membros inferiores; Masculino = ênfase em membros superiores — sem negligenciar o restante do corpo.
 
 ESTRATÉGIA DEFINIDA PELO SISTEMA: ${estrategia.caso}
 ${estrategia.texto}
