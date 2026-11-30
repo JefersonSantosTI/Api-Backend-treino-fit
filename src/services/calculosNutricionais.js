@@ -194,6 +194,10 @@ export function calcularPlanoEnergetico(p) {
 // =========================================================
 // 3) METAS POR REFEIÇÃO (a IA recebe o alvo de cada horário pronto)
 // =========================================================
+const MODELO_6 = [
+  ["Café da manhã", 0.20], ["Lanche da manhã", 0.10], ["Almoço", 0.25],
+  ["Lanche da tarde / Pré-treino", 0.15], ["Jantar", 0.20], ["Ceia", 0.10],
+];
 const MODELO_5 = [
   ["Café da manhã", 0.20], ["Lanche da manhã", 0.10], ["Almoço", 0.30],
   ["Lanche da tarde / Pré-treino", 0.15], ["Jantar", 0.25],
@@ -202,8 +206,9 @@ const MODELO_4 = [
   ["Café da manhã", 0.25], ["Almoço", 0.35], ["Lanche / Pré-treino", 0.15], ["Jantar", 0.25],
 ];
 
+// Acima de 2800 kcal: 6 refeições (porções realistas em vez de pratos gigantes)
 export function distribuirRefeicoes(plano) {
-  const modelo = plano.calorias < 1700 ? MODELO_4 : MODELO_5;
+  const modelo = plano.calorias >= 2800 ? MODELO_6 : plano.calorias < 1700 ? MODELO_4 : MODELO_5;
   return modelo.map(([nome, fracao]) => ({
     nome,
     kcal: arred(plano.calorias * fracao, 10),
@@ -211,34 +216,113 @@ export function distribuirRefeicoes(plano) {
   }));
 }
 
-// Âncora de valores para a IA não "chutar" macros.
-// Valores APROXIMADOS por 100g (base TACO/USDA) — confira na TACO antes de divulgar.
-export const TABELA_ALIMENTOS = `
-Alimento (100g) | kcal | P | C | G
-Arroz branco cozido | 128 | 2,5 | 28 | 0,2
-Arroz integral cozido | 124 | 2,6 | 26 | 1
-Feijão carioca cozido | 76 | 4,8 | 14 | 0,5
-Feijão preto cozido | 77 | 4,5 | 14 | 0,5
-Macarrão cozido | 158 | 5,8 | 31 | 0,9
-Batata inglesa cozida | 52 | 1,2 | 12 | 0
-Batata doce cozida | 77 | 0,6 | 18 | 0,1
-Mandioca cozida | 125 | 0,6 | 30 | 0,3
-Cuscuz de milho cozido | 113 | 2,2 | 25 | 0,7
-Pão francês (1 un = 50g) | 300 | 8 | 59 | 3
-Aveia em flocos | 394 | 14 | 67 | 8,5
-Peito de frango grelhado | 159 | 32 | 0 | 2,5
-Patinho grelhado | 219 | 36 | 0 | 7,3
-Tilápia grelhada | 128 | 26 | 0 | 2,7
-Ovo cozido (1 un = 50g) | 146 | 13 | 0,6 | 9,5
-Queijo minas frescal | 264 | 17 | 3 | 20
-Iogurte natural integral | 51 | 4 | 2 | 3
-Leite integral | 61 | 3 | 4,5 | 3,2
-Banana prata | 98 | 1,3 | 26 | 0,1
-Maçã | 56 | 0,3 | 15 | 0
-Mamão papaia | 40 | 0,5 | 10 | 0,1
-Pasta de amendoim | 600 | 23 | 19 | 50
-Azeite (1 colher sopa = 8g) | 884 | 0 | 0 | 100
-Whey protein (1 scoop = 30g) | 400 | 80 | 10 | 5`;
+// =========================================================
+// BANCO DE ALIMENTOS (por 100g, valores APROXIMADOS de TACO/USDA)
+// A IA escolhe SÓ o alimento e as gramas; as calorias e macros são
+// calculadas aqui. Assim ela não consegue "inventar" números.
+// Quer um alimento novo? Adicione uma linha (confira os valores na TACO).
+// un = peso de 1 unidade em gramas (para mostrar "2 ovos" em vez de "100g")
+// =========================================================
+// max = maior porção realista por refeição (em gramas)
+const A = (grupo, kcal, p, c, g, extra = {}) => ({ grupo, kcal, p, c, g, ...extra });
+
+export const ALIMENTOS = {
+  // ---------- Bases / carboidratos ----------
+  "Arroz branco cozido":           A("Bases", 128, 2.5, 28.1, 0.2),
+  "Arroz integral cozido":         A("Bases", 124, 2.6, 25.8, 1.0),
+  "Feijão carioca cozido":         A("Bases", 76, 4.8, 13.6, 0.5),
+  "Feijão preto cozido":           A("Bases", 77, 4.5, 14.0, 0.5),
+  "Macarrão cozido":               A("Bases", 158, 5.8, 30.9, 0.9),
+  "Macarrão integral cozido":      A("Bases", 124, 5.3, 26.5, 0.5),
+  "Batata inglesa cozida":         A("Bases", 52, 1.2, 11.9, 0.0),
+  "Batata doce cozida":            A("Bases", 77, 0.6, 18.4, 0.1),
+  "Mandioca cozida":               A("Bases", 125, 0.6, 30.1, 0.3),
+  "Inhame cozido":                 A("Bases", 97, 2.1, 23.2, 0.1),
+  "Cuscuz de milho cozido":        A("Bases", 113, 2.2, 25.3, 0.7),
+  "Milho verde (lata, drenado)":   A("Bases", 98, 3.2, 17.1, 2.4, { max: 150 }),
+  "Grão-de-bico cozido":           A("Bases", 164, 8.9, 27.4, 2.6),
+  "Lentilha cozida":               A("Bases", 93, 6.3, 16.3, 0.5),
+  // ---------- Pães e afins (café / lanches) ----------
+  "Pão francês":                   A("Pães e cereais", 300, 8.0, 58.6, 3.1, { un: 50, unNome: ["pão francês", "pães franceses"], max: 150 }),
+  "Pão de forma integral":         A("Pães e cereais", 253, 9.4, 49.9, 3.7, { un: 25, unNome: ["fatia de pão integral", "fatias de pão integral"], max: 125 }),
+  "Tapioca (goma hidratada)":      A("Pães e cereais", 240, 0.0, 59.0, 0.0, { max: 120 }),
+  "Aveia em flocos":               A("Pães e cereais", 394, 13.9, 66.6, 8.5, { max: 80 }),
+  "Pão de queijo":                 A("Pães e cereais", 363, 5.1, 34.2, 24.6, { un: 25, unNome: ["pão de queijo", "pães de queijo"], max: 100 }),
+  "Biscoito cream cracker":        A("Pães e cereais", 432, 10.1, 68.7, 14.4, { un: 6, unNome: ["biscoito cream cracker", "biscoitos cream cracker"], max: 48 }),
+  // ---------- Proteínas ----------
+  "Peito de frango grelhado":      A("Proteínas", 159, 32.0, 0.0, 2.5, { max: 250 }),
+  "Frango desfiado (peito cozido)": A("Proteínas", 163, 31.5, 0.0, 3.2, { max: 250 }),
+  "Sobrecoxa de frango assada (sem pele)": A("Proteínas", 233, 29.2, 0.0, 12.0, { max: 200 }),
+  "Patinho grelhado":              A("Proteínas", 219, 35.9, 0.0, 7.3, { max: 250 }),
+  "Carne moída refogada":          A("Proteínas", 212, 26.7, 0.0, 10.9, { max: 200 }),
+  "Alcatra grelhada":              A("Proteínas", 241, 31.9, 0.0, 11.6, { max: 200 }),
+  "Lombo de porco assado":         A("Proteínas", 210, 35.7, 0.0, 6.4, { max: 200 }),
+  "Fígado bovino grelhado":        A("Proteínas", 225, 29.9, 4.2, 9.0, { max: 150 }),
+  "Tilápia grelhada":              A("Proteínas", 128, 26.0, 0.0, 2.7, { max: 250 }),
+  "Atum em lata (em água)":        A("Proteínas", 116, 25.5, 0.0, 0.8, { max: 150 }),
+  "Sardinha em lata (drenada)":    A("Proteínas", 208, 24.6, 0.0, 11.5, { max: 125 }),
+  "Ovo cozido ou mexido":          A("Proteínas", 146, 13.3, 0.6, 9.5, { un: 50, unNome: ["ovo", "ovos"], max: 200 }),
+  "Clara de ovo cozida":           A("Proteínas", 52, 10.9, 0.7, 0.2, { un: 33, unNome: ["clara", "claras"], max: 200 }),
+  "Peito de peru fatiado":         A("Proteínas", 105, 17.0, 3.0, 2.5, { un: 15, unNome: ["fatia de peito de peru", "fatias de peito de peru"], max: 60 }),
+  "Tofu":                          A("Proteínas", 64, 6.6, 2.1, 4.0, { max: 250 }),
+  "Whey protein":                  A("Proteínas", 400, 80.0, 10.0, 5.0, { un: 30, unNome: ["scoop de whey", "scoops de whey"], max: 40 }),
+  // ---------- Laticínios ----------
+  "Leite integral":                A("Laticínios", 61, 2.9, 4.5, 3.2, { max: 400 }),
+  "Leite desnatado":               A("Laticínios", 35, 3.4, 5.0, 0.1, { max: 400 }),
+  "Iogurte natural integral":      A("Laticínios", 51, 4.1, 1.9, 3.0, { un: 170, unNome: ["pote de iogurte natural", "potes de iogurte natural"], max: 340 }),
+  "Iogurte natural desnatado":     A("Laticínios", 41, 3.8, 5.8, 0.3, { un: 170, unNome: ["pote de iogurte desnatado", "potes de iogurte desnatado"], max: 340 }),
+  "Queijo minas frescal":          A("Laticínios", 264, 17.4, 3.2, 20.2, { max: 60 }),
+  "Queijo muçarela":               A("Laticínios", 330, 22.6, 3.0, 25.2, { un: 20, unNome: ["fatia de muçarela", "fatias de muçarela"], max: 60 }),
+  "Ricota":                        A("Laticínios", 140, 12.6, 3.8, 8.1, { max: 100 }),
+  "Queijo cottage":                A("Laticínios", 98, 11.1, 3.4, 4.3, { max: 150 }),
+  "Requeijão cremoso":             A("Laticínios", 257, 9.6, 2.4, 23.4, { max: 30 }),
+  "Requeijão light":               A("Laticínios", 180, 11.0, 4.0, 13.0, { max: 40 }),
+  // ---------- Frutas ----------
+  "Banana prata":                  A("Frutas", 98, 1.3, 26.0, 0.1, { un: 70, unNome: ["banana prata", "bananas prata"], max: 210 }),
+  "Banana nanica":                 A("Frutas", 92, 1.4, 23.8, 0.1, { un: 120, unNome: ["banana nanica", "bananas nanica"], max: 240 }),
+  "Maçã":                          A("Frutas", 56, 0.3, 15.2, 0.0, { un: 130, unNome: ["maçã", "maçãs"], max: 260 }),
+  "Pera":                          A("Frutas", 53, 0.6, 14.0, 0.1, { un: 150, unNome: ["pera", "peras"], max: 300 }),
+  "Laranja":                       A("Frutas", 37, 1.0, 8.9, 0.1, { un: 150, unNome: ["laranja", "laranjas"], max: 300 }),
+  "Mexerica (tangerina)":          A("Frutas", 38, 0.8, 9.6, 0.1, { un: 120, unNome: ["mexerica", "mexericas"], max: 240 }),
+  "Mamão papaia":                  A("Frutas", 40, 0.5, 10.4, 0.1, { max: 300 }),
+  "Melancia":                      A("Frutas", 33, 0.9, 8.1, 0.0, { max: 400 }),
+  "Abacaxi":                       A("Frutas", 48, 0.9, 12.3, 0.1, { max: 250 }),
+  "Manga":                         A("Frutas", 72, 0.4, 19.4, 0.2, { max: 250 }),
+  "Morango":                       A("Frutas", 30, 0.9, 6.8, 0.3, { max: 250 }),
+  "Uva":                           A("Frutas", 53, 0.7, 13.6, 0.2, { max: 200 }),
+  "Kiwi":                          A("Frutas", 51, 1.3, 11.5, 0.6, { un: 75, unNome: ["kiwi", "kiwis"], max: 225 }),
+  "Abacate":                       A("Frutas", 96, 1.2, 6.0, 8.4, { max: 150 }),
+  // ---------- Gorduras e complementos ----------
+  "Pasta de amendoim":             A("Gorduras e complementos", 588, 25.0, 20.0, 50.0, { max: 40 }),
+  "Castanha-do-pará":              A("Gorduras e complementos", 643, 14.5, 15.1, 63.5, { un: 4, unNome: ["castanha-do-pará", "castanhas-do-pará"], max: 20 }),
+  "Castanha de caju":              A("Gorduras e complementos", 570, 18.5, 29.1, 46.3, { max: 30 }),
+  "Chia":                          A("Gorduras e complementos", 486, 16.5, 42.1, 30.7, { max: 20 }),
+  "Azeite de oliva":               A("Gorduras e complementos", 884, 0.0, 0.0, 100.0, { max: 15 }),
+  "Manteiga":                      A("Gorduras e complementos", 726, 0.4, 0.1, 82.4, { max: 10 }),
+  "Mel":                           A("Gorduras e complementos", 309, 0.3, 84.0, 0.0, { max: 25 }),
+  // ---------- Legumes e verduras (contam calorias) ----------
+  "Brócolis cozido":               A("Legumes", 25, 2.1, 4.4, 0.5, { max: 250 }),
+  "Cenoura cozida":                A("Legumes", 30, 0.8, 6.7, 0.2, { max: 200 }),
+  "Abóbora cabotiá cozida":        A("Legumes", 48, 1.4, 10.8, 0.7, { max: 250 }),
+  "Abobrinha refogada":            A("Legumes", 24, 1.1, 4.2, 0.8, { max: 250 }),
+  "Beterraba cozida":              A("Legumes", 32, 1.3, 7.2, 0.1, { max: 200 }),
+  "Chuchu cozido":                 A("Legumes", 19, 0.4, 4.8, 0.0, { max: 250 }),
+  "Vagem cozida":                  A("Legumes", 25, 1.8, 5.4, 0.2, { max: 200 }),
+  "Couve refogada":                A("Legumes", 90, 1.7, 8.7, 6.6, { max: 150 }),
+};
+export const NOMES_ALIMENTOS = Object.keys(ALIMENTOS);
+
+// Texto da tabela para o prompt (gerado do banco acima)
+export const TABELA_ALIMENTOS = (() => {
+  const grupos = {};
+  for (const [nome, a] of Object.entries(ALIMENTOS)) {
+    (grupos[a.grupo] ||= []).push(
+      `${nome}${a.un ? ` (1 un ≈ ${a.un}g)` : ""}: ${a.kcal} kcal | P ${a.p} | C ${a.c} | G ${a.g} | máx ${a.max || 400}g`
+    );
+  }
+  return "\nValores por 100g (TACO/USDA, aproximados)\n" +
+    Object.entries(grupos).map(([g, linhas]) => `[${g}]\n${linhas.join("\n")}`).join("\n");
+})();
 
 // =========================================================
 // 4) SCHEMA E VALIDAÇÃO DA DIETA (Structured Outputs)
@@ -262,13 +346,24 @@ export const schemaDieta = {
             items: {
               type: "object",
               additionalProperties: false,
-              required: ["descricao", "kcal", "proteinas", "carboidratos", "gorduras"],
+              required: ["itens", "extrasSemCaloria"],
               properties: {
-                descricao: { type: "string", description: "Refeição completa com quantidades em g/unidades" },
-                kcal: { type: "integer" },
-                proteinas: { type: "integer" },
-                carboidratos: { type: "integer" },
-                gorduras: { type: "integer" },
+                itens: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alimento", "gramas"],
+                    properties: {
+                      alimento: { type: "string", enum: NOMES_ALIMENTOS },
+                      gramas: { type: "integer" },
+                    },
+                  },
+                },
+                extrasSemCaloria: {
+                  type: "string",
+                  description: "Somente itens sem caloria relevante: 'salada de folhas à vontade', 'café preto sem açúcar', 'chá'. Deixe vazio se não houver.",
+                },
               },
             },
           },
@@ -279,15 +374,73 @@ export const schemaDieta = {
   },
 };
 
-// Recalcula kcal a partir dos macros (a IA às vezes erra a soma)
+const arredQtd = (n) => Math.round(n * 2) / 2; // 0,5 em 0,5
+
+function descreverItem({ alimento, gramas }) {
+  const a = ALIMENTOS[alimento];
+  if (a?.un) {
+    const qtd = gramas / a.un;
+    if (qtd >= 0.5 && Math.abs(qtd - arredQtd(qtd)) < 0.15) {
+      const q = arredQtd(qtd);
+      const nome = q > 1 ? a.unNome[1] : a.unNome[0];
+      return `${String(q).replace(".", ",")} ${nome} (${gramas}g)`;
+    }
+  }
+  return `${gramas}g de ${alimento.charAt(0).toLowerCase()}${alimento.slice(1)}`;
+}
+
+// Calcula kcal e macros de uma opção A PARTIR DA TABELA (não confia na IA)
+export function calcularOpcao(opcao) {
+  const itens = (opcao?.itens || []).filter((i) => ALIMENTOS[i.alimento] && i.gramas > 0);
+  const tot = itens.reduce((t, i) => {
+    const a = ALIMENTOS[i.alimento];
+    const f = i.gramas / 100;
+    return { kcal: t.kcal + a.kcal * f, p: t.p + a.p * f, c: t.c + a.c * f, g: t.g + a.g * f };
+  }, { kcal: 0, p: 0, c: 0, g: 0 });
+  const extras = String(opcao?.extrasSemCaloria || "").trim();
+  return {
+    itens,
+    descricao: [...itens.map(descreverItem), extras].filter(Boolean).join(" + "),
+    kcal: Math.round(tot.kcal),
+    proteinas: Math.round(tot.p),
+    carboidratos: Math.round(tot.c),
+    gorduras: Math.round(tot.g),
+  };
+}
+
+// Converte a resposta da IA (alimentos + gramas) na dieta com números calculados
+export function prepararDieta(dietaIA) {
+  return {
+    refeicoes: (dietaIA?.refeicoes || []).map((r) => ({
+      horario: r.horario,
+      nome: r.nome,
+      opcoes: (r.opcoes || []).map((o) => (o.itens ? calcularOpcao(o) : o)),
+    })),
+    dicas: dietaIA?.dicas || [],
+  };
+}
+
+// Compatibilidade com a versão anterior (opções que já vêm com kcal/macros)
 export function corrigirKcalPelasMacros(dieta) {
   for (const r of dieta?.refeicoes || []) {
     for (const o of r.opcoes || []) {
+      if (o.itens) continue;
       const calc = o.proteinas * 4 + o.carboidratos * 4 + o.gorduras * 9;
       if (calc > 0 && Math.abs(calc - o.kcal) / calc > 0.08) o.kcal = Math.round(calc);
     }
   }
   return dieta;
+}
+
+function proteinaPrincipal(opcao) {
+  let melhor = null, maior = 0;
+  for (const it of opcao?.itens || []) {
+    const a = ALIMENTOS[it.alimento];
+    if (a?.grupo !== "Proteínas") continue;
+    const prot = (a.p * it.gramas) / 100;
+    if (prot > maior) { maior = prot; melhor = it.alimento; }
+  }
+  return melhor;
 }
 
 export function validarDieta(dieta, plano, metasRefeicoes) {
@@ -301,12 +454,35 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
     const meta = metasRefeicoes[i];
     if (!meta) return;
     (r.opcoes || []).forEach((o, j) => {
+      for (const it of o.itens || []) {
+        const max = ALIMENTOS[it.alimento]?.max || 400;
+        if (it.gramas > max) erros.push(`${r.nome}, opção ${j + 1}: ${it.gramas}g de ${it.alimento} passa do máximo realista (${max}g). Use outro alimento para completar.`);
+      }
+      if (/almo|jantar/i.test(r.nome) && o.itens && !o.itens.some((it) => /Arroz|Feijão|Macarrão|Batata|Mandioca|Cuscuz|Grão|Lentilha|Inhame/.test(it.alimento))) {
+        erros.push(`${r.nome}, opção ${j + 1}: inclua uma base (arroz e feijão, ou macarrão/batata/mandioca/cuscuz).`);
+      }
       const desvio = Math.abs(o.kcal - meta.kcal) / meta.kcal;
       if (desvio > 0.15) {
-        erros.push(`${r.nome}, opção ${j + 1}: ${o.kcal} kcal, mas o alvo é ${meta.kcal} kcal (±15%). Ajuste as quantidades.`);
+        erros.push(`${r.nome}, opção ${j + 1}: dá ${o.kcal} kcal pela tabela, mas o alvo é ${meta.kcal} kcal (±15%). ${o.kcal < meta.kcal ? "AUMENTE as gramas ou acrescente alimentos" : "DIMINUA as gramas"}.`);
       }
     });
   });
+
+  // Variedade: nenhuma refeição pode ter opções com exatamente os mesmos alimentos
+  for (const r of refeicoes) {
+    const assinaturas = (r.opcoes || []).filter((o) => o.itens).map((o) => o.itens.map((i) => i.alimento).sort().join("|"));
+    if (assinaturas.length && new Set(assinaturas).size < assinaturas.length) {
+      erros.push(`${r.nome}: há opções com os mesmos alimentos. As 3 opções precisam ser diferentes entre si.`);
+    }
+  }
+  // Variedade: as 3 opções de almoço/jantar não podem ter a mesma proteína principal
+  for (const r of refeicoes) {
+    if (!/almo|jantar/i.test(r.nome)) continue;
+    const principais = (r.opcoes || []).map(proteinaPrincipal).filter(Boolean);
+    if (new Set(principais).size < principais.length) {
+      erros.push(`${r.nome}: as opções repetem a mesma proteína principal (${principais.join(", ")}). Use proteínas diferentes em cada opção.`);
+    }
+  }
 
   const soma = (campo) => refeicoes.reduce((t, r) => t + (r.opcoes?.[0]?.[campo] || 0), 0);
   const kcalTotal = soma("kcal");
