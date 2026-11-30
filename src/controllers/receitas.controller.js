@@ -1,10 +1,23 @@
 import Usuario from "../controllers/Usuario.js";
-import obterRespostaReceitas from "../services/openai.service.js";
+import { responderChatUsuario } from "../services/openai.service.js";
 import gerarDadosTreino from "../services/geradorTreinoIA.js";
+import { normalizarPerfil, calcularPlanoEnergetico } from "../services/calculosNutricionais.js";
 
 const MAX_HISTORICO = 40; // mensagens guardadas no banco por usuário
 // Mensagens grátis no chat (o front mostra 5 + a mensagem automática de boas-vindas)
 const LIMITE_CHAT_GRATIS = Number(process.env.LIMITE_CHAT_GRATIS || 6);
+
+// ✅ Os mesmos números que a IA usa (para o painel do app mostrar igual ao chat)
+const planoDoUsuario = (user) => {
+  try {
+    const pl = calcularPlanoEnergetico(normalizarPerfil(montarPerfil({}, user || {})));
+    return {
+      tmb: pl.tmb, get: pl.get, calorias: pl.calorias,
+      proteinas: pl.proteinas, carboidratos: pl.carboidratos, gorduras: pl.gorduras,
+      aguaLitros: pl.aguaLitros, estrategia: pl.estrategia,
+    };
+  } catch { return null; }
+};
 
 // VIP vale só até a data de expiração
 const vipAtivo = (user) => Boolean(user?.pago) && (!user.expiraEm || new Date(user.expiraEm) > new Date());
@@ -59,14 +72,15 @@ export const perguntaReceita = async (req, res) => {
 
     const perfil = montarPerfil(perfilExtraido, user);
 
-    // ✅ Salva os dados do quiz no usuário: na próxima conversa a IA já sabe tudo
+    // ✅ Dados do quiz que vão para o banco: na próxima conversa a IA já sabe tudo
+    const camposPerfil = {};
     if (perfilExtraido) {
       for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "restricoes", "lesoes"]) {
-        if (perfilExtraido[campo]) user[campo] = String(perfilExtraido[campo]);
+        if (perfilExtraido[campo]) camposPerfil[campo] = String(perfilExtraido[campo]).slice(0, 500);
       }
       for (const campo of ["peso", "altura", "idade"]) {
         const n = Number(String(perfilExtraido[campo] ?? "").replace(",", "."));
-        if (n > 0) user[campo] = n;
+        if (n > 0) camposPerfil[campo] = n;
       }
     }
 
@@ -74,18 +88,33 @@ export const perguntaReceita = async (req, res) => {
     const mensagensParaEnviar = historico.slice(-8).map((h) => ({ role: h.role || "user", content: h.content || "" }));
     mensagensParaEnviar.push({ role: "user", content: mensagemAtual });
 
-    const respostaIA = await obterRespostaReceitas(mensagensParaEnviar, {
+    const { texto: respostaIA, horarioTreino } = await responderChatUsuario(mensagensParaEnviar, {
       ...perfil,
       primeiraMensagem: historico.length === 0,
     });
+    // ✅ Se a pessoa disse o horário do treino no chat ("19:00"), guarda no perfil
+    if (horarioTreino) camposPerfil.horarioTreino = horarioTreino;
 
-    user.historico = [
-      ...historico,
-      { role: "user", content: mensagemAtual },
-      { role: "assistant", content: respostaIA },
-    ].slice(-MAX_HISTORICO); // ✅ histórico não cresce para sempre (limite de 16MB do Mongo)
-    user.markModified("historico");
-    await user.save();
+    // ✅ Gravação ATÔMICA ($push direto no banco). Antes era user.save(): se chegassem
+    // 2 mensagens ao mesmo tempo, a segunda dava erro de versão ("soluço técnico").
+    const atualizacao = {
+      $push: {
+        historico: {
+          $each: [
+            { role: "user", content: mensagemAtual, timestamp: new Date() },
+            { role: "assistant", content: respostaIA, timestamp: new Date() },
+          ],
+          $slice: -MAX_HISTORICO, // histórico não cresce para sempre (limite de 16MB do Mongo)
+        },
+      },
+    };
+    if (Object.keys(camposPerfil).length) atualizacao.$set = camposPerfil;
+
+    await Usuario.updateOne(
+      user.isNew ? { WhatsApp: whatsLimpo } : { _id: user._id },
+      atualizacao,
+      { upsert: user.isNew } // usuário novo é criado aqui (WhatsApp vem do filtro)
+    );
 
     res.json({
       resposta: respostaIA,
@@ -146,6 +175,7 @@ export const obterDadosUsuario = async (req, res) => {
       restricoes: usuario.restricoes || "",
       lesoes: usuario.lesoes || "",
       treinoIA: treinoSalvoEmLista(usuario),
+      plano: usuario.peso ? planoDoUsuario(usuario) : null,
       pago: vipAtivo(usuario),
       expiraEm: usuario.expiraEm || null,
     });
@@ -172,7 +202,7 @@ export const atualizarDadosOnboarding = async (req, res) => {
       { $set: campos },
       { upsert: true, returnDocument: "after" }
     );
-    res.status(200).json({ mensagem: "Sucesso", usuario });
+    res.status(200).json({ mensagem: "Sucesso", usuario, plano: planoDoUsuario(usuario) });
   } catch (err) {
     res.status(500).json({ erro: "Erro ao salvar" });
   }

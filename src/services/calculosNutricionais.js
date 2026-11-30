@@ -330,3 +330,24 @@ export function formatarDietaParaApp(dieta) {
     horarioFoco: "",
   }));
 }
+
+// Cardápio em Markdown para o chat (o componente Mensagem usa ReactMarkdown).
+// Os números do resumo são SOMADOS aqui, não escritos pela IA.
+export function formatarDietaMarkdown(dieta, plano, { favoritos = false } = {}) {
+  const refeicoes = dieta?.refeicoes || [];
+  const blocos = refeicoes.map((r) => {
+    const opcoes = (r.opcoes || []).map((o, i) => {
+      const rotulo = `Opção ${i + 1}`;
+      return `- **${rotulo}:** ${o.descricao} → P: ${o.proteinas}g | C: ${o.carboidratos}g | G: ${o.gorduras}g | **${o.kcal} kcal**`;
+    });
+    return `**⏰ ${r.horario} - ${r.nome}**\n${opcoes.join("\n")}`;
+  });
+
+  const soma = (campo) => refeicoes.reduce((t, r) => t + (r.opcoes?.[0]?.[campo] || 0), 0);
+  const resumo = `**🔥 Resumo do dia (Opção 1):** Proteínas ${soma("proteinas")}g | Carboidratos ${soma("carboidratos")}g | Gorduras ${soma("gorduras")}g | **${soma("kcal")} kcal** (meta: ${plano.calorias} kcal)`;
+  const agua = `💧 **Água:** ${plano.aguaLitros} L por dia (comece com 500ml ao acordar).`;
+  const dicas = (dieta?.dicas || []).length ? `**💡 Dicas:**\n${dieta.dicas.map((d) => `- ${d}`).join("\n")}` : "";
+
+  const notaFavoritos = favoritos ? "⭐ Seus alimentos favoritos estão nas **Opções 1**." : "";
+  return [notaFavoritos, ...blocos, resumo, agua, dicas].filter(Boolean).join("\n\n");
+}
