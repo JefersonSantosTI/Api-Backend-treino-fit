@@ -109,7 +109,7 @@ async function enviarParaAluno(aluno, agora, hora) {
     body: texto,
     icon: "/logo192.png",
     tag: "lembrete-agua",
-    url: "/",
+    url: "/pro", // ✅ abre o app PRO (aluno), não o app do usuário comum
     ml,
     // Botão "✅ Bebi" (Android/PC). No iPhone o aluno toca na notificação e marca no app.
     bebiUrl: base ? `${base}/api/aluno/${aluno._id}/agua/bebi` : "",
