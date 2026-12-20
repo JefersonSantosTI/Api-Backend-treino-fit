@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { diaSP, extrairMlDaMeta } from "../services/lembreteAgua.service.js";
+import { diaSP, extrairMlDaMeta, assinaturasDoAluno, servicoDoPush, enviarPushParaAparelhos, montarPayloadAgua } from "../services/lembreteAgua.service.js";
 import Aluno from '../controllers/Aluno.js';
 import Personal from '../controllers/Personal.js';
 import obterRespostaReceitas from '../services/openai.service.js';
@@ -290,6 +290,12 @@ export const gerarPlanoIAPersonal = async (req, res) => {
   }
 };
 
+// Lista de aparelhos do aluno (sem repetir o mesmo aparelho, no máximo os 5 mais recentes)
+async function guardarAparelho(id, subscription) {
+  await Aluno.updateOne({ _id: id }, { $pull: { 'lembreteAgua.pushSubscriptions': { endpoint: subscription.endpoint } } });
+  await Aluno.updateOne({ _id: id }, { $push: { 'lembreteAgua.pushSubscriptions': { $each: [subscription], $slice: -5 } } });
+}
+
 export const configurarLembreteAgua = async (req, res) => {
   try {
     const { id } = req.params;
@@ -312,6 +318,8 @@ export const configurarLembreteAgua = async (req, res) => {
       id, { $set: updateFields }, { returnDocument: 'after', runValidators: true }
     );
     if (!alunoAtualizado) return res.status(404).json({ mensagem: 'Aluno não encontrado.' });
+    // Guarda também na lista de aparelhos: ativar em outro celular não apaga o primeiro
+    if (subscription?.endpoint) await guardarAparelho(id, subscription);
     res.status(200).json(alunoAtualizado);
   } catch (error) {
     res.status(500).json({ erro: error.message });
@@ -378,6 +386,7 @@ export const salvarAssinaturaPush = async (req, res) => {
       'lembreteAgua.ativo': true,
       'lembreteAgua.ativadoEm': new Date()
     });
+    await guardarAparelho(id, subscription);
     res.status(200).json({ mensagem: "Assinatura salva com sucesso!" });
   } catch (error) {
     res.status(500).json({ erro: error.message });
@@ -433,6 +442,46 @@ export const obterAguaHoje = async (req, res) => {
     const aluno = await Aluno.findById(req.params.id).select("metaAgua aguaHoje").lean();
     if (!aluno) return res.status(404).json({ erro: "Aluno não encontrado." });
     res.status(200).json(resumoAgua(aluno, diaSP(new Date())));
+  } catch (error) {
+    res.status(500).json({ erro: error.message });
+  }
+};
+
+// =========================================================
+// 🔔 TESTE DO LEMBRETE: manda um aviso AGORA para todos os aparelhos do aluno
+// e devolve o resultado de cada um (serviço de push + código de resposta).
+// GET  /api/aluno/:id/agua/aparelhos -> lista os aparelhos salvos
+// POST /api/aluno/:id/agua/teste     -> envia o teste
+// =========================================================
+export const listarAparelhosAgua = async (req, res) => {
+  try {
+    const aluno = await Aluno.findById(req.params.id).select("nome lembreteAgua").lean();
+    if (!aluno) return res.status(404).json({ erro: "Aluno não encontrado." });
+    const cfg = aluno.lembreteAgua || {};
+    res.status(200).json({
+      ativo: Boolean(cfg.ativo),
+      horaInicio: cfg.horaInicio, horaFim: cfg.horaFim, intervaloHoras: cfg.intervaloHoras,
+      tipoFrequencia: cfg.tipoFrequencia, ultimoEnvio: cfg.ultimoEnvio || null,
+      aparelhos: assinaturasDoAluno(cfg).map((s) => ({ servico: servicoDoPush(s.endpoint), final: s.endpoint.slice(-8) })),
+    });
+  } catch (error) {
+    res.status(500).json({ erro: error.message });
+  }
+};
+
+export const testarLembreteAgua = async (req, res) => {
+  try {
+    const aluno = await Aluno.findById(req.params.id).select("nome lembreteAgua").lean();
+    if (!aluno) return res.status(404).json({ erro: "Aluno não encontrado." });
+    if (!assinaturasDoAluno(aluno.lembreteAgua).length) {
+      return res.status(400).json({ erro: "Nenhum aparelho salvo. Ative o lembrete no app primeiro." });
+    }
+    const base = (process.env.API_PUBLIC_URL || aluno.lembreteAgua?.apiBase || enderecoDaApi(req)).replace(/\/+$/, "");
+    const primeiroNome = String(aluno.nome || "").split(" ")[0] || "atleta";
+    const payload = montarPayloadAgua(aluno, { ml: 0, texto: `🔔 Teste, ${primeiroNome}: se você está vendo isso, o lembrete de água chega neste aparelho.`, base });
+    const resultados = await enviarPushParaAparelhos(aluno, payload);
+    console.log(`🔔 [Água TESTE] ${aluno.nome} (${aluno._id}) | aparelhos: ${resultados.map((r) => `${r.servico}=${r.status} ${r.resultado}`).join(", ")}`);
+    res.status(200).json({ enviados: resultados.filter((r) => r.resultado === "ok").length, resultados });
   } catch (error) {
     res.status(500).json({ erro: error.message });
   }

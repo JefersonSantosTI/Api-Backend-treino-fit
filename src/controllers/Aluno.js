@@ -67,6 +67,7 @@ const AlunoSchema = new mongoose.Schema({
     intervaloHoras: { type: Number, default: 2, min: 1, max: 12 },
     tipoFrequencia: { type: String, enum: ['Diário', 'Mensal', 'Definitivo'], default: 'Definitivo' },
     pushSubscription: { type: mongoose.Schema.Types.Mixed, default: null },
+    pushSubscriptions: { type: [mongoose.Schema.Types.Mixed], default: [] }, // ✅ NOVO: um por aparelho (celular, PC...)
     ultimoEnvio: { type: Date, default: null }, // ✅ NOVO: evita notificação duplicada
     ativadoEm: { type: Date, default: null },   // ✅ NOVO: conta o prazo de "Apenas Hoje" e "Mensal"
     apiBase: { type: String, default: "" }      // ✅ NOVO: endereço da API para o botão "Bebi" da notificação

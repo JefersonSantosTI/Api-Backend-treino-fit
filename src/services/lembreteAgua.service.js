@@ -51,6 +51,11 @@ export function extrairMlDaMeta(metaStr) {
   return n < 100 ? Math.round(n * 1000) : Math.round(n); // "3,5 L" ou "3500ml"
 }
 
+// Arredonda de 10 em 10 (antes era de 50 em 50 para cima, e o total passava da meta)
+export const PASSO_ML = 10;
+// Se o aluno não marca "Bebi", o aviso nunca pede mais que 1,5x o valor normal do dia
+export const FATOR_MAX_AUMENTO = 1.5;
+
 export function mlPorLembrete(metaMl, { horaInicio = 8, horaFim = 22, intervaloHoras = 2 }) {
   const horasAcordado = (Number(horaFim) - Number(horaInicio) + 24) % 24;
   const disparos = Math.floor(horasAcordado / Math.max(Number(intervaloHoras) || 1, 1)) + 1;
@@ -76,8 +81,10 @@ export function planoDoAviso(metaMl, bebidoHoje, cfg, hora) {
   const falta = Math.max(Math.round(metaMl - (bebidoHoje || 0)), 0);
   if (falta === 0) return { ml: 0, falta: 0 };
   const restantes = Math.max(avisosRestantes(cfg, hora), 1);
-  let ml = Math.ceil(falta / restantes / 50) * 50;
-  ml = Math.min(Math.max(ml, 150), 750, Math.ceil(falta / 50) * 50);
+  let ml = Math.ceil(falta / restantes / PASSO_ML) * PASSO_ML;
+  // Teto: 1,5x o valor normal de um aviso (evita pedir 750ml quando o aluno só esqueceu de marcar)
+  const teto = Math.ceil((mlPorLembrete(metaMl, cfg) * FATOR_MAX_AUMENTO) / PASSO_ML) * PASSO_ML;
+  ml = Math.min(Math.max(ml, 150), 750, Math.max(teto, 150), Math.ceil(falta / PASSO_ML) * PASSO_ML);
   return { ml, falta };
 }
 
@@ -90,21 +97,49 @@ export function lembreteExpirou({ tipoFrequencia, ativadoEm } = {}, agora = new 
   return false;
 }
 
-const mesmaHora = (a, b) => a && b && Math.abs(new Date(a) - new Date(b)) < 55 * 60 * 1000;
+// Todos os aparelhos do aluno: a assinatura principal + as dos outros celulares/navegadores
+// (antes só cabia uma: ativar em outro aparelho apagava a do primeiro)
+export function assinaturasDoAluno(cfg = {}) {
+  const lista = [cfg.pushSubscription, ...(Array.isArray(cfg.pushSubscriptions) ? cfg.pushSubscriptions : [])];
+  const vistas = new Set();
+  return lista.filter((s) => s?.endpoint && !vistas.has(s.endpoint) && vistas.add(s.endpoint));
+}
 
-async function enviarParaAluno(aluno, agora, hora) {
-  const cfg = aluno.lembreteAgua;
-  const primeiroNome = String(aluno.nome || "").split(" ")[0] || "atleta";
-  const meta = extrairMlDaMeta(aluno.metaAgua);
-  const bebido = aluno.aguaHoje?.data === diaSP(agora) ? aluno.aguaHoje.ml || 0 : 0;
-  const { ml, falta } = planoDoAviso(meta, bebido, cfg, hora);
-  if (!ml) return "meta_batida"; // já bebeu tudo hoje: não incomoda
+// "fcm.googleapis.com" = Android/Chrome, "web.push.apple.com" = iPhone, etc. (sem expor o endereço inteiro)
+export function servicoDoPush(endpoint = "") {
+  try { return new URL(endpoint).host; } catch { return "desconhecido"; }
+}
 
-  const restante = falta > ml ? ` Faltam ${(falta / 1000).toFixed(1).replace(".", ",")} L para a meta.` : " Esse é o último gole da meta de hoje! 🏆";
-  const texto = MENSAGENS[hora % MENSAGENS.length](primeiroNome, ml) + restante;
-  const base = (process.env.API_PUBLIC_URL || cfg.apiBase || "").replace(/\/+$/, "");
+async function removerAssinatura(alunoId, endpoint) {
+  await Aluno.updateOne({ _id: alunoId }, { $pull: { "lembreteAgua.pushSubscriptions": { endpoint } } });
+  await Aluno.updateOne({ _id: alunoId, "lembreteAgua.pushSubscription.endpoint": endpoint }, { $set: { "lembreteAgua.pushSubscription": null } });
+}
 
-  const payload = JSON.stringify({
+// Envia para cada aparelho e devolve o resultado de cada um (usado no cron e na rota de teste)
+export async function enviarPushParaAparelhos(aluno, payload) {
+  const assinaturas = assinaturasDoAluno(aluno.lembreteAgua);
+  const resultados = [];
+  for (const sub of assinaturas) {
+    const servico = servicoDoPush(sub.endpoint);
+    try {
+      // urgency "high": no Android, "normal" deixa o aviso preso quando o celular está em economia de bateria
+      const r = await webpush.sendNotification(sub, payload, { TTL: 60 * 50, urgency: "high" });
+      resultados.push({ servico, status: r?.statusCode || 201, resultado: "ok" });
+    } catch (err) {
+      // 404/410 = assinatura não existe mais. 401/403 = criada com chaves VAPID antigas.
+      if ([401, 403, 404, 410].includes(err.statusCode)) {
+        await removerAssinatura(aluno._id, sub.endpoint);
+        resultados.push({ servico, status: err.statusCode, resultado: "expirada" });
+      } else {
+        resultados.push({ servico, status: err.statusCode || 0, resultado: "erro", detalhe: String(err.body || err.message).slice(0, 200) });
+      }
+    }
+  }
+  return resultados;
+}
+
+export function montarPayloadAgua(aluno, { ml, texto, base }) {
+  return JSON.stringify({
     title: "💧 Hora da água",
     body: texto,
     icon: "/logo192.png",
@@ -114,20 +149,45 @@ async function enviarParaAluno(aluno, agora, hora) {
     // Botão "✅ Bebi" (Android/PC). No iPhone o aluno toca na notificação e marca no app.
     bebiUrl: base ? `${base}/api/aluno/${aluno._id}/agua/bebi` : "",
   });
+}
+
+const mesmaHora = (a, b) => a && b && Math.abs(new Date(a) - new Date(b)) < 55 * 60 * 1000;
+
+async function enviarParaAluno(aluno, agora, hora) {
+  const cfg = aluno.lembreteAgua;
+  const primeiroNome = String(aluno.nome || "").split(" ")[0] || "atleta";
+  const meta = extrairMlDaMeta(aluno.metaAgua);
+  const bebido = aluno.aguaHoje?.data === diaSP(agora) ? aluno.aguaHoje.ml || 0 : 0;
+  const { ml, falta } = planoDoAviso(meta, bebido, cfg, hora);
+  if (!ml) {
+    console.log(`   💧 [Água ${hora}h] ${aluno.nome} (${aluno._id}) meta batida (${bebido}/${meta}ml): sem aviso`);
+    return "meta_batida"; // já bebeu tudo hoje: não incomoda
+  }
+
+  const restante = falta > ml ? ` Faltam ${(falta / 1000).toFixed(1).replace(".", ",")} L para a meta.` : " Esse é o último gole da meta de hoje! 🏆";
+  const texto = MENSAGENS[hora % MENSAGENS.length](primeiroNome, ml) + restante;
+  const base = (process.env.API_PUBLIC_URL || cfg.apiBase || "").replace(/\/+$/, "");
+
+  const payload = montarPayloadAgua(aluno, { ml, texto, base });
 
   try {
-    await webpush.sendNotification(cfg.pushSubscription, payload, { TTL: 60 * 50, urgency: "normal" });
-    await Aluno.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.ultimoEnvio": agora } });
-    return "ok";
-  } catch (err) {
-    // 404/410 = assinatura não existe mais.
-    // 401/403 = assinatura criada com as chaves VAPID ANTIGAS (nunca mais vai funcionar).
-    // Limpa para o app pedir permissão de novo.
-    if ([401, 403, 404, 410].includes(err.statusCode)) {
-      await Aluno.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.pushSubscription": null } });
+    const resultados = await enviarPushParaAparelhos(aluno, payload);
+    // Log por aluno: um item por aparelho (serviço de push + código de resposta)
+    const detalhe = resultados.map((r) => `${r.servico}=${r.status}${r.resultado === "ok" ? "" : ` (${r.resultado})`}`).join(", ") || "nenhum aparelho";
+    console.log(`   💧 [Água ${hora}h] ${aluno.nome} (${aluno._id}) pediu ${ml}ml | bebido ${bebido}/${meta}ml | aparelhos: ${detalhe}`);
+    resultados.filter((r) => r.resultado === "erro").forEach((r) =>
+      console.error(`❌ [Água] Falha no push para ${aluno.nome} (${r.servico}): ${r.status} ${r.detalhe || ""}`));
+
+    if (resultados.some((r) => r.resultado === "ok")) {
+      await Aluno.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.ultimoEnvio": agora } });
+      return "ok";
+    }
+    if (resultados.length && resultados.every((r) => r.resultado === "expirada")) {
       console.warn(`🧹 [Água] Assinatura expirada removida: ${aluno.nome}`);
       return "expirada";
     }
+    return "erro";
+  } catch (err) {
     console.error(`❌ [Água] Falha no push para ${aluno.nome}: ${err.statusCode || ""} ${err.body || err.message}`);
     return "erro";
   }
@@ -145,7 +205,10 @@ export async function processarLembretesDeAgua() {
     const alunos = await Aluno.find({
       statusConta: "Ativo",
       "lembreteAgua.ativo": true,
-      "lembreteAgua.pushSubscription": { $ne: null },
+      $or: [
+        { "lembreteAgua.pushSubscription": { $ne: null } },
+        { "lembreteAgua.pushSubscriptions.0": { $exists: true } },
+      ],
     }).select("nome metaAgua lembreteAgua aguaHoje").lean();
 
     // Desliga quem escolheu "Apenas Hoje"/"Mensal" e já passou do prazo
