@@ -329,7 +329,10 @@ export const webhookKiwify = async (req, res) => {
     const cliente = customer || Customer || {};
     const status = String(order_status || statusRaiz || "").toLowerCase();
 
-    const libera = STATUS_LIBERA.includes(status);
+    // ✅ Avisos de assinatura cancelada/atrasada podem vir com order_status "paid":
+    // não são pagamento novo, então não renovam o VIP (ele vence sozinho no expiraEm)
+    const tipoEvento = String(req.body.webhook_event_type || "").toLowerCase();
+    const libera = STATUS_LIBERA.includes(status) && !["subscription_canceled", "subscription_late"].includes(tipoEvento);
     const bloqueia = STATUS_BLOQUEIA.includes(status);
     if (!libera && !bloqueia) return res.status(200).send("OK - Evento ignorado");
 
