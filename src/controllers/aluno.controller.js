@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { diaSP, extrairMlDaMeta, assinaturasDoAluno, servicoDoPush, enviarPushParaAparelhos, montarPayloadAgua } from "../services/lembreteAgua.service.js";
 import Aluno from '../controllers/Aluno.js';
-import Personal from '../controllers/Personal.js';
+import Personal, { licencaAtiva } from '../controllers/Personal.js';
 import obterRespostaReceitas from '../services/openai.service.js';
 
 const LIMITE_ALUNOS_TESTE = Number(process.env.LIMITE_ALUNOS_TESTE || 2);
@@ -43,7 +43,8 @@ const buscarPersonal = (id) => {
 const verificarPlanoDoPersonal = async (personalId) => {
   const personal = await buscarPersonal(personalId);
   if (!personal) return { erro: 400, mensagem: 'Link inválido ou treinador não encontrado.' };
-  if (!personal.assinaturaAtiva) {
+  // ✅ Antes olhava só assinaturaAtiva; agora também confere se a licença não venceu
+  if (!licencaAtiva(personal)) {
     const total = await Aluno.countDocuments({ personalId: String(personalId) });
     if (total >= LIMITE_ALUNOS_TESTE) {
       return { erro: 403, mensagem: 'Limite de alunos do período de teste atingido.', limiteExcedido: true };

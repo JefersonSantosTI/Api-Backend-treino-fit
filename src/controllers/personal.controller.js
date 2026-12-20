@@ -1,4 +1,5 @@
-import Personal from '../controllers/Personal.js'; 
+import mongoose from 'mongoose';
+import Personal, { licencaAtiva } from '../controllers/Personal.js'; 
 
 export const autenticarPersonal = async (req, res) => {
   try {
@@ -31,6 +32,13 @@ export const autenticarPersonal = async (req, res) => {
       await personal.save();
     }
 
+    // ✅ Licença PRO venceu (assinatura cancelada ou renovação não paga): volta ao modo teste
+    if (personal.assinaturaAtiva && !licencaAtiva(personal)) {
+      personal.assinaturaAtiva = false;
+      await personal.save();
+      console.log(`[KIWIFY] ⏰ Licença PRO vencida para: ${personal.email}`);
+    }
+
     res.status(200).json(personal);
 
   } catch (error) {
@@ -58,6 +66,15 @@ export const aprovarTreinoEDietaDoPersonal = async (req, res) => {
 // =========================================================
 // ✅ INTEGRAÇÃO KIWIFY: RECEBE E PROCESSA O PAGAMENTO
 // =========================================================
+// Duração da licença PRO pelo preço (centavos) que a Kiwify manda em Commissions.product_base_price
+// Mensal R$49,90 | Anual R$399,00. Se o preço mudar, usa o nome da oferta/produto (anual) ou 31 dias.
+const DIAS_POR_PRECO_PERSONAL = { 4990: 31, 39900: 366 };
+const DIAS_TOLERANCIA_PERSONAL = 3; // folga para a Kiwify cobrar a renovação
+const STATUS_LIBERA_PERSONAL = ['paid', 'approved'];
+const STATUS_BLOQUEIA_PERSONAL = ['refunded', 'chargeback', 'chargedback', 'canceled', 'cancelled'];
+// Eventos de assinatura que NÃO são pagamento novo (o order_status deles pode vir "paid")
+const EVENTOS_SEM_PAGAMENTO = ['subscription_canceled', 'subscription_late'];
+
 export const processarWebhookKiwify = async (req, res) => {
   console.log("🔥 Webhook recebido! Dados:", JSON.stringify(req.body));
 
@@ -66,34 +83,65 @@ export const processarWebhookKiwify = async (req, res) => {
   try {
     const evento = req.body;
     // Captura o email e garante que é minúsculo e sem espaços extras
-    const emailComprador = evento?.Customer?.email?.toLowerCase().trim();
-    const statusCompra = evento?.order_status;
+    const emailComprador = (evento?.Customer?.email || evento?.customer?.email)?.toLowerCase().trim();
+    const statusCompra = String(evento?.order_status || evento?.status || "").toLowerCase();
+    const tipoEvento = String(evento?.webhook_event_type || "").toLowerCase();
 
-    if (!emailComprador) {
+    // ✅ O painel manda o ID do personal no link da Kiwify (?sck=ID). Assim, se ele
+    // pagar com um e-mail diferente do Google, ainda achamos a conta certa.
+    const rastreio = evento?.TrackingParameters || evento?.tracking_parameters || evento?.tracking || {};
+    const idDoLink = [rastreio.sck, rastreio.src].map((v) => String(v || "").trim())
+      .find((v) => mongoose.isValidObjectId(v));
+
+    if (!emailComprador && !idDoLink) {
       return res.status(400).send("Webhook recebido, mas sem email do comprador.");
     }
 
-    // BUSCA ROBUSTA: O MongoDB vai procurar pelo e-mail exatamente igual
-    const personal = await Personal.findOne({ email: emailComprador });
+    // BUSCA ROBUSTA: primeiro pelo e-mail exatamente igual, depois pelo ID que veio no link
+    let personal = emailComprador ? await Personal.findOne({ email: emailComprador }) : null;
+    if (!personal && idDoLink) {
+      personal = await Personal.findById(idDoLink);
+      if (personal) console.log(`[KIWIFY] 🔗 Personal achado pelo link (e-mail da compra: ${emailComprador || "-"}): ${personal.email}`);
+    }
 
     if (!personal) {
       console.log(`[KIWIFY] ❌ Usuário não encontrado no banco com o email: ${emailComprador}`);
       return res.status(200).send("Conta não encontrada. Webhook ignorado.");
     }
 
+    const bloqueia = STATUS_BLOQUEIA_PERSONAL.includes(statusCompra)
+      || ['order_refunded', 'chargeback'].includes(tipoEvento);
+    const libera = !bloqueia && STATUS_LIBERA_PERSONAL.includes(statusCompra)
+      && !EVENTOS_SEM_PAGAMENTO.includes(tipoEvento);
+
     // Lógica de liberação/bloqueio
-    if (statusCompra === 'paid') {
+    if (libera) {
+      const nomeProduto = String(evento?.Product?.product_name || evento?.Product?.name || "").toLowerCase();
+      const precoCentavos = Number(evento?.Commissions?.product_base_price || 0);
+      const dias = DIAS_POR_PRECO_PERSONAL[precoCentavos] || (/anual/.test(nomeProduto) ? 366 : 31);
+      // Renovação soma a partir do fim do período atual (sem a folga), para não perder nem acumular dias
+      const fimPago = personal.assinaturaExpiraEm
+        ? new Date(personal.assinaturaExpiraEm).getTime() - DIAS_TOLERANCIA_PERSONAL * 24 * 60 * 60 * 1000 : 0;
+      const base = new Date(licencaAtiva(personal) ? Math.max(Date.now(), fimPago) : Date.now());
       personal.assinaturaAtiva = true;
-      console.log(`[KIWIFY] 💰 Acesso LIBERADO para: ${emailComprador}`);
-    } else if (['refunded', 'canceled', 'chargeback'].includes(statusCompra)) {
+      personal.assinaturaExpiraEm = new Date(base.getTime() + (dias + DIAS_TOLERANCIA_PERSONAL) * 24 * 60 * 60 * 1000);
+      console.log(`[KIWIFY] 💰 Acesso LIBERADO para: ${personal.email} até ${personal.assinaturaExpiraEm.toISOString().slice(0, 10)} (R$${(precoCentavos / 100).toFixed(2)})`);
+    } else if (bloqueia) {
       personal.assinaturaAtiva = false;
-      console.log(`[KIWIFY] 🚫 Acesso BLOQUEADO para: ${emailComprador}`);
+      console.log(`[KIWIFY] 🚫 Acesso BLOQUEADO para: ${personal.email}`);
+    } else if (EVENTOS_SEM_PAGAMENTO.includes(tipoEvento)) {
+      // Assinatura cancelada/atrasada: o acesso segue até o fim do período já pago e vence sozinho
+      console.log(`[KIWIFY] ⏳ ${tipoEvento} para ${personal.email}: acesso vale até ${personal.assinaturaExpiraEm ? personal.assinaturaExpiraEm.toISOString().slice(0, 10) : "(sem data)"}`);
+      // Personal antigo sem data: passa a vencer em alguns dias em vez de nunca
+      if (personal.assinaturaAtiva && !personal.assinaturaExpiraEm) {
+        personal.assinaturaExpiraEm = new Date(Date.now() + DIAS_TOLERANCIA_PERSONAL * 24 * 60 * 60 * 1000);
+      }
     }
 
     await personal.save();
-    try {
+    if (libera) try {
       const io = req.app.get("io");
-      // Usando o e-mail do personal como sala
+      // Usando o e-mail do personal como sala (só avisa quando o pagamento foi aprovado)
       io.to(personal.email).emit("pagamento_aprovado", {
           status: "sucesso",
           tipo: "personal"
