@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   ALIMENTOS, CONFIG, alturaEmMetros, normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes,
   ajustarPorcoes, incluirAzeiteDoPreparo, prepararDieta, validarDieta, totaisPorOpcao, limparExtras,
-  limitesDaPorcao, alimentosDisponiveis, criarSchemaDieta, combinacaoEstranha,
+  limitesDaPorcao, alimentosDisponiveis, criarSchemaDieta, combinacaoEstranha, dicasSemAzeite, ajusteComPersonal,
 } from "../src/services/calculosNutricionais.js";
 
 const planoDe = (d) => calcularPlanoEnergetico(normalizarPerfil({ meta: "Emagrecimento", idade: 35, diasTreino: "5", ...d }));
@@ -242,4 +242,21 @@ test("azeite no café e nos lanches só com ovo mexido, com 1 colher de chá", (
   assert.match(umaRefeicao("Almoço", { kcal: 500, proteinas: 35, gorduras: 20 }, PRINCIPAL[1]).descricao, /azeite do preparo/);
   const solto = prepararDieta({ refeicoes: [{ nome: "Café da manhã", opcoes: [{ itens: itens(tapioca, 1) }] }] });
   assert.ok(validarDieta(solto, planoDe(mulher), [{ nome: "Café da manhã", ...meta }]).some((e) => /azeite no café/.test(e)));
+});
+
+test("aviso do plano ajustado: números iguais aos do cálculo, com e sem personal", () => {
+  for (const genero of ["Feminino", "Masculino"]) for (const [peso, altura] of [[80, 1.6], [70, 1.6], [90, 1.8], [110, 1.75]]) {
+    const p = hiper({ genero, peso, altura, diasTreino: "6" });
+    const { texto } = p.ajusteObjetivo;
+    const kcal = Number(texto.match(/cerca de (\d+) kcal/)[1]);
+    assert.ok(Math.abs(kcal - (p.get - p.calorias)) <= 6, `${texto} ${p.get - p.calorias}`);
+    assert.ok(texto.includes(`IMC ${p.imc.toFixed(1).replace(".", ",")}`) && texto.includes(`${p.proteinas} g de proteína`), texto);
+    assert.doesNotMatch(texto, /personal/);
+    assert.match(ajusteComPersonal(p.ajusteObjetivo).texto, /personal acompanha o peso e as dobras/);
+  }
+  assert.equal(ajusteComPersonal(null), null);
+});
+
+test("dicas da IA sobre azeite ou óleo não aparecem", () => {
+  assert.deepEqual(dicasSemAzeite(["Use azeite de oliva para temperar ou finalizar as refeições.", "Cozinhe com pouco óleo", "Beba água ao longo do dia"]), ["Beba água ao longo do dia"]);
 });
