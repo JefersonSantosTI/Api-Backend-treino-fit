@@ -45,6 +45,8 @@ const montarPerfil = (perfilExtraido = {}, user = {}) => ({
   nivel: perfilExtraido.nivel || user.nivel || "Intermediário",
   diasTreino: perfilExtraido.diasTreino || user.diasTreino || "5",
   horarioTreino: perfilExtraido.horarioTreino || user.horarioTreino || "",
+  trabalhoInicio: perfilExtraido.trabalhoInicio || user.trabalhoInicio || "",
+  trabalhoFim: perfilExtraido.trabalhoFim || user.trabalhoFim || "",
   restricoes: perfilExtraido.restricoes || user.restricoes || "Nenhuma",
   lesoes: perfilExtraido.lesoes || user.lesoes || "Nenhuma",
 });
@@ -75,7 +77,7 @@ export const perguntaReceita = async (req, res) => {
     // ✅ Dados do quiz que vão para o banco: na próxima conversa a IA já sabe tudo
     const camposPerfil = {};
     if (perfilExtraido) {
-      for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "restricoes", "lesoes"]) {
+      for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "restricoes", "lesoes"]) {
         if (perfilExtraido[campo]) camposPerfil[campo] = String(perfilExtraido[campo]).slice(0, 500);
       }
       for (const campo of ["peso", "altura", "idade"]) {
@@ -88,12 +90,13 @@ export const perguntaReceita = async (req, res) => {
     const mensagensParaEnviar = historico.slice(-8).map((h) => ({ role: h.role || "user", content: h.content || "" }));
     mensagensParaEnviar.push({ role: "user", content: mensagemAtual });
 
-    const { texto: respostaIA, horarioTreino } = await responderChatUsuario(mensagensParaEnviar, {
+    const { texto: respostaIA, horarioTreino, trabalhoInicio, trabalhoFim } = await responderChatUsuario(mensagensParaEnviar, {
       ...perfil,
       primeiraMensagem: historico.length === 0,
     });
     // ✅ Se a pessoa disse o horário do treino no chat ("19:00"), guarda no perfil
     if (horarioTreino) camposPerfil.horarioTreino = horarioTreino;
+    if (trabalhoInicio && trabalhoFim) Object.assign(camposPerfil, { trabalhoInicio, trabalhoFim });
 
     // ✅ Gravação ATÔMICA ($push direto no banco). Antes era user.save(): se chegassem
     // 2 mensagens ao mesmo tempo, a segunda dava erro de versão ("soluço técnico").
@@ -172,6 +175,8 @@ export const obterDadosUsuario = async (req, res) => {
       nivel: usuario.nivel || "Intermediário",
       diasTreino: usuario.diasTreino || "5",
       horarioTreino: usuario.horarioTreino || "",
+      trabalhoInicio: usuario.trabalhoInicio || "",
+      trabalhoFim: usuario.trabalhoFim || "",
       restricoes: usuario.restricoes || "",
       lesoes: usuario.lesoes || "",
       treinoIA: treinoSalvoEmLista(usuario),
@@ -194,7 +199,7 @@ export const atualizarDadosOnboarding = async (req, res) => {
 
     const campos = { nome, peso: Number(peso), altura: Number(altura), idade: Number(idade), meta, WhatsApp: whatsappLimpo };
     // ✅ Antes só nome/peso/altura/idade/meta eram salvos: o resto do quiz se perdia
-    for (const campo of ["genero", "nivel", "diasTreino", "horarioTreino", "restricoes", "lesoes"]) {
+    for (const campo of ["genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "restricoes", "lesoes"]) {
       if (req.body[campo] !== undefined) campos[campo] = String(req.body[campo] ?? "").slice(0, 500);
     }
 
@@ -245,7 +250,7 @@ export const reavaliarUsuario = async (req, res) => {
 
     const sets = { peso };
     if (OBJETIVOS_VALIDOS.includes(req.body.meta)) sets.meta = req.body.meta;
-    for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "restricoes"]) {
+    for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "trabalhoInicio", "trabalhoFim", "restricoes"]) {
       if (typeof req.body[campo] === "string") sets[campo] = req.body[campo].slice(0, 500);
     }
 

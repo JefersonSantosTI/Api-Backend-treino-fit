@@ -22,6 +22,8 @@ const usuarioSchema = new mongoose.Schema({
     nivel: { type: String, default: "Intermediário" },
     diasTreino: { type: String, default: "5" },
     horarioTreino: { type: String, default: "" }, // ✅ NOVO: "HH:MM" para a IA montar pré/pós-treino
+    trabalhoInicio: { type: String, default: "" }, // ✅ NOVO: expediente "HH:MM"
+    trabalhoFim: { type: String, default: "" },
     restricoes: { type: String, default: "" },
     lesoes: { type: String, default: "" },
 

@@ -2,14 +2,14 @@ import { openai, MODELO, gerarJsonValidado } from "./openaiClient.js";
 import gerarDadosTreino from "./geradorTreinoIA.js";
 import {
   normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes, TABELA_ALIMENTOS,
-  schemaDieta, validarDieta, prepararDieta, ajustarPorcoes, formatarDietaParaApp, formatarDietaMarkdown,
+  criarSchemaDieta, lerDietaDaIA, refeicoesFaltando, validarDieta, prepararDieta, ajustarPorcoes, formatarDietaParaApp, formatarDietaMarkdown,
 } from "./calculosNutricionais.js";
 
 // =========================================================
 // Assinatura mantida: obterRespostaReceitas(mensagens, dadosUsuario, contexto)
 //  - contexto "personal_ia" -> objeto { agua, treinoSemanal, dieta, resumoTecnico, ... }
 //  - qualquer outro         -> texto (chat do usuário comum)
-// Para o chat também existe responderChatUsuario(), que devolve { texto, horarioTreino }
+// Para o chat também existe responderChatUsuario(), que devolve { texto, horarioTreino, trabalhoInicio, trabalhoFim }
 // =========================================================
 export default async function obterRespostaReceitas(mensagens = [], dadosUsuario = {}, contexto = "usuario_final") {
   if (contexto === "personal_ia") {
@@ -28,10 +28,13 @@ export default async function obterRespostaReceitas(mensagens = [], dadosUsuario
 // ---------------------------------------------------------
 // Blocos de texto reutilizados
 // ---------------------------------------------------------
+const expediente = (p) => ({ inicio: p.trabalhoInicio, fim: p.trabalhoFim });
+const temExpediente = (p) => Boolean(p.trabalhoInicio && p.trabalhoFim);
+
 function blocoPerfil(p, plano) {
   return `<dados_do_aluno>
 Nome: ${p.nome} | Gênero: ${p.genero} | Idade: ${p.idade} anos | Peso: ${p.peso}kg | Altura: ${p.altura}m | IMC: ${plano.imc}
-Objetivo: ${p.meta} | Nível: ${p.nivel} | Treina ${p.diasTreino}x/semana${p.horarioTreino ? ` | Horário do treino: ${p.horarioTreino}` : ""}
+Objetivo: ${p.meta} | Nível: ${p.nivel} | Treina ${p.diasTreino}x/semana${p.horarioTreino ? ` | Horário do treino: ${p.horarioTreino}` : ""}${temExpediente(p) ? ` | Trabalha das ${p.trabalhoInicio} às ${p.trabalhoFim}` : ""}
 Restrições, alergias e alimentos preferidos: ${p.restricoes}
 Lesões/dores: ${p.lesoes}
 </dados_do_aluno>`;
@@ -43,7 +46,7 @@ function blocoMetas(plano, refeicoes) {
 - Proteínas: ${plano.proteinas}g | Carboidratos: ${plano.carboidratos}g | Gorduras: ${plano.gorduras}g
 - Água: ${plano.aguaLitros} L/dia
 - Refeições do dia (horários já definidos pelo sistema):
-${refeicoes.map((r) => `  • ${r.horario} - ${r.nome}: ~${r.kcal} kcal, ~${r.proteinas}g de proteína`).join("\n")}`;
+${refeicoes.map((r) => `  • ${r.horario} - ${r.nome}: ~${r.kcal} kcal, ~${r.proteinas}g de proteína${r.noTrabalho ? " [NO TRABALHO]" : ""}`).join("\n")}`;
 }
 
 // Estratégia de nutricionista esportivo conforme o objetivo calculado
@@ -92,7 +95,7 @@ ${TABELA_ALIMENTOS}`;
 // - cada opção conferida contra a meta da refeição; se errar, a IA corrige
 // =========================================================
 async function gerarDietaValidada(perfil, plano, { observacoes = "", publico = "personal" } = {}) {
-  const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino);
+  const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino, expediente(perfil));
 
   const system = `Você é o motor nutricional do Treino Fit${publico === "personal" ? ", trabalhando para personal trainers" : ""}.
 Monte o plano alimentar diário em JSON (o formato é validado automaticamente).
@@ -104,12 +107,13 @@ ${estrategiaAlimentar(plano)}
 ${REGRAS_ALIMENTARES}
 
 FORMATO
-- Exatamente ${refeicoes.length} refeições, NESTA ORDEM e com ESTES horários e nomes: ${refeicoes.map((r) => `${r.horario} ${r.nome}`).join(" | ")}.
+- O dia tem ${refeicoes.length} refeições e TODAS precisam ser preenchidas: ${refeicoes.map((r, i) => `refeicao_${i + 1} = ${r.horario} ${r.nome}`).join(" | ")}.
 - ${perfil.horarioTreino
     ? `O treino é às ${perfil.horarioTreino}. Pré-treino: carboidrato de fácil digestão + um pouco de proteína, pouca gordura e pouca fibra. Pós-treino: carboidrato + proteína em boa quantidade.`
     : "Horário do treino não informado: monte um dia equilibrado e diga em uma das dicas que o horário do treino deixa o plano mais preciso."}
-- Salada de folhas só no almoço e no jantar.
-- Exatamente 3 opções por refeição. Cada opção deve ficar a no máximo ±10% do alvo de kcal daquela refeição.
+${refeicoes.some((r) => r.noTrabalho) ? `- Refeições marcadas com [NO TRABALHO] são feitas durante o expediente: almoço/jantar em marmita que aguente transporte e possa ser reaquecida; lanches que não precisem de preparo nem de geladeira por muitas horas (fruta, castanhas, sanduíche, pote de iogurte em bolsa térmica). Inclua uma dica de preparo das marmitas.
+` : ""}- Salada de folhas só no almoço e no jantar.
+- 3 opções por refeição (opcao_1, opcao_2, opcao_3). Cada opção deve ficar a no máximo ±10% do alvo de kcal daquela refeição.
 - Em cada opção, liste em "itens" SOMENTE alimentos da tabela, com a quantidade em GRAMAS. O sistema calcula as calorias pela tabela — escolha gramas que somem o alvo.
 - Para unidades, use o peso da unidade: 2 ovos = 100g; 1 pão francês = 50g; 1 banana = 70g.
 - Salada de folhas, café preto, chá e temperos vão em "extrasSemCaloria". Azeite, mel e pasta de amendoim têm caloria: vão em "itens".
@@ -122,15 +126,19 @@ ${observacoes ? `<observacoes>\n${String(observacoes).slice(0, 1500)}\n</observa
 
   const { resultado, avisos } = await gerarJsonValidado({
     nome: "plano_alimentar",
-    schema: schemaDieta,
+    schema: criarSchemaDieta(refeicoes),
     messages: [{ role: "system", content: system }, { role: "user", content: user }],
-    validar: (d) => validarDieta(prepararDieta(d, refeicoes), plano, refeicoes),
+    validar: (d) => validarDieta(prepararDieta(lerDietaDaIA(d, refeicoes), refeicoes), plano, refeicoes),
     temperature: 0.4,
     tentativas: 3,
   });
 
   // Se ainda sobrou desvio depois das tentativas, o código acerta as gramas
-  const dieta = prepararDieta(avisos.length ? ajustarPorcoes(resultado, refeicoes) : resultado, refeicoes);
+  const lida = lerDietaDaIA(resultado, refeicoes);
+  const dieta = prepararDieta(avisos.length ? ajustarPorcoes(lida, refeicoes) : lida, refeicoes);
+  // Nunca entrega um dia pela metade: melhor avisar que falhou (o cadastro fica salvo como pendente)
+  const faltando = refeicoesFaltando(dieta, refeicoes);
+  if (faltando.length) throw new Error(`A IA não preencheu todas as refeições (${faltando.join(", ")}). Gere o plano de novo.`);
   const restantes = validarDieta(dieta, plano, refeicoes);
   return { dieta, avisos: restantes, refeicoes };
 }
@@ -151,7 +159,7 @@ async function gerarPlanoParaPersonal(mensagens, perfil, plano) {
   return {
     agua: `${plano.aguaMl}ml`, // calculado em código (não vem da IA)
     treinoSemanal: treino.treinoSemanal,
-    dieta: formatarDietaParaApp(dieta),
+    dieta: formatarDietaParaApp(dieta, refeicoes),
     fase: treino.fase,
     resumoTecnico: {
       geradoEm: new Date(),
@@ -188,9 +196,11 @@ const FERRAMENTA_CARDAPIO = {
     parameters: {
       type: "object",
       additionalProperties: false,
-      required: ["horarioTreino", "rotina", "pedidosExtras"],
+      required: ["horarioTreino", "trabalhoInicio", "trabalhoFim", "rotina", "pedidosExtras"],
       properties: {
         horarioTreino: { type: "string", description: "Horário do treino em HH:MM se a pessoa informou nesta conversa; senão string vazia." },
+        trabalhoInicio: { type: "string", description: "Hora em que entra no trabalho em HH:MM, se informou nesta conversa; senão string vazia." },
+        trabalhoFim: { type: "string", description: "Hora em que sai do trabalho em HH:MM, se informou nesta conversa; senão string vazia." },
         rotina: { type: "string", enum: ["casa", "marmita", "nao_informado"] },
         pedidosExtras: { type: "string", description: "Preferências ou pedidos feitos nesta conversa (ex.: 'sem peixe', 'café da manhã rápido'); senão string vazia." },
       },
@@ -213,7 +223,7 @@ export async function responderChatUsuario(mensagens = [], dadosUsuario = {}) {
   try {
     const perfil = normalizarPerfil(dadosUsuario);
     const plano = calcularPlanoEnergetico(perfil);
-    const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino);
+    const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino, expediente(perfil));
 
     const historico = (mensagens || [])
       .filter((m) => m && (m.role === "user" || m.role === "assistant"))
@@ -236,8 +246,8 @@ FASE ATUAL DA CONVERSA: ${fase}
 ${fase === "ACOLHIMENTO"
       ? `- Dê boas-vindas curtas, mostre que já conhece o perfil (objetivo ${perfil.meta}, ${plano.calorias} kcal/dia, ${plano.aguaLitros} L de água — dica: 500ml ao acordar).
 ${perfil.horarioTreino
-        ? `- Você já sabe que o treino é às ${perfil.horarioTreino}: confirme isso e pergunte só se a rotina é em casa ou se precisa de marmita prática para o trabalho.`
-        : "- Faça só 2 perguntas: (1) horário do treino; (2) rotina em casa ou precisa de marmita prática para o trabalho."}
+        ? `- Você já sabe que o treino é às ${perfil.horarioTreino}: confirme isso e pergunte só ${temExpediente(perfil) ? "se leva marmita para o trabalho" : "o horário em que trabalha (entrada e saída) e se precisa de marmita prática"}.`
+        : "- Faça só 2 perguntas: (1) horário do treino; (2) horário em que trabalha (entrada e saída) e se precisa de marmita prática."}
 - Termine aí. NÃO entregue o cardápio nesta mensagem.`
       : `- CARDÁPIO: nunca escreva um cardápio você mesmo. Sempre que a pessoa pedir dieta/cardápio, pedir para refazer, ou responder à triagem (mesmo que só com o horário, ex.: "19:00"), chame a ferramenta montar_cardapio.
 - Se perguntar de treino: dê uma estrutura objetiva e recomende a aba "Biblioteca de Treinos" do app para vídeos e histórico de cargas.
@@ -272,7 +282,10 @@ ${blocoPerfil(perfil, plano)}`;
     let args = {};
     try { args = JSON.parse(chamada.function.arguments || "{}"); } catch { args = {}; }
     const horarioTreino = horaValida(args.horarioTreino) || perfil.horarioTreino;
-    const perfilCardapio = { ...perfil, horarioTreino };
+    // Expediente novo só vale se a pessoa disse a entrada E a saída
+    const novoInicio = horaValida(args.trabalhoInicio), novoFim = horaValida(args.trabalhoFim);
+    const trabalho = novoInicio && novoFim ? { trabalhoInicio: novoInicio, trabalhoFim: novoFim } : {};
+    const perfilCardapio = { ...perfil, horarioTreino, ...trabalho };
     const observacoes = [
       args.rotina === "marmita" && "Precisa de marmitas práticas para levar ao trabalho (refeições que aguentem transporte e possam ser preparadas com antecedência).",
       args.rotina === "casa" && "Faz as refeições em casa.",
@@ -290,7 +303,7 @@ ${blocoPerfil(perfil, plano)}`;
       favoritos: /obrigat|gosta de|favorit|prefer/i.test(String(perfil.restricoes)),
     })}\n\nSe quiser trocar algum alimento, é só me falar! 💪\n\n${RODAPE_PARCEIRO}`;
 
-    return { texto, horarioTreino: horaValida(args.horarioTreino) };
+    return { texto, horarioTreino: horaValida(args.horarioTreino), ...trabalho };
   } catch (err) {
     console.error("❌ ERRO NO SERVIÇO OPENAI (chat):", err.message);
     throw new Error(err.message);
