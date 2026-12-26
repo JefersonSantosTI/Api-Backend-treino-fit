@@ -54,7 +54,7 @@ export default async function gerarDadosTreino(objetivo, perfilBruto = {}) {
     const removidosPorLesao = removidos.filter((r) => !estrategia.semMetabolico || !BIBLIOTECA.metabolico.includes(r));
 
     // Divisão da semana por gênero, definida em código. Com "foco específico" a IA segue o foco pedido.
-    const plano = p.focoEspecifico ? null : montarPlanoSemanal(p.genero, dias, estrategia, permitidos);
+    const plano = p.focoEspecifico ? null : montarPlanoSemanal(p.genero, dias, estrategia, permitidos, p.nivel);
     const temMetabolico = permitidos.some((e) => BIBLIOTECA.metabolico.includes(e));
     const montar = (t) => (plano
       ? { ...t, treinoSemanal: aplicarEnfase(t?.treinoSemanal, plano, { permitidos, nivel: p.nivel, objetivo: p.objetivo }) }

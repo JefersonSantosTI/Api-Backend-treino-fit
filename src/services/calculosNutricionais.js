@@ -51,6 +51,9 @@ export const CONFIG = {
   toleranciaRefeicao: 0.07,    // cada opção: ±7% da meta da refeição...
   toleranciaRefeicaoKcal: 35,  // ...ou ±35 kcal nos lanches pequenos (ovo, fruta e pão são inteiros)
   toleranciaDia: 0.05,         // soma do dia: ±5%
+  // Pós-treino: alvo de proteína (g por kg, entre alvoMin e alvoMax) e o mínimo aceito em CADA opção.
+  // O que sobe aqui sai das outras refeições: a proteína total do dia não muda.
+  proteinaPosTreino: { alvoPorKg: 0.30, alvoMin: 25, alvoMax: 40, minimoPorKg: 0.25, minimoMin: 20, minimoMax: 30 },
 };
 
 const numero = (v) => {
@@ -292,6 +295,7 @@ export function calcularPlanoEnergetico(p) {
     estrategia,
     calorias: caloriasFinais,
     proteinas, carboidratos, gorduras,
+    pesoReferencia: Number(pesoReferencia.toFixed(1)),
     aguaMl,
     aguaLitros: (aguaMl / 1000).toFixed(1).replace(".", ","),
     alertas,
@@ -476,11 +480,40 @@ export function distribuirRefeicoes(plano, horarioTreino = "", trabalho = {}) {
   // Pré-treino leva metade da gordura (digestão mais fácil); o resto vai para as outras refeições
   const pesosGordura = agenda.map((r, i) => pesos[i] * (r.papel === "pre" ? 0.5 : 1));
   const totalGordura = pesosGordura.reduce((a, b) => a + b, 0);
-  return agenda.map((r, i) => ({
+  return reforcarPosTreino(agenda.map((r, i) => ({
     ...r,
     kcal: arred(plano.calorias * pesos[i] / total, 10),
     proteinas: Math.round(plano.proteinas * pesos[i] / total),
     gorduras: Math.round(plano.gorduras * pesosGordura[i] / totalGordura),
+  })), plano);
+}
+
+// O pós-treino recebe proteína suficiente para recuperar o músculo (mesmo quando é só uma ceia).
+// A diferença sai das outras refeições, então calorias e proteína do dia continuam iguais.
+function reforcarPosTreino(refeicoes, plano) {
+  const pos = refeicoes.findIndex((r) => r.papel === "pos");
+  if (pos < 0) return refeicoes;
+  const c = CONFIG.proteinaPosTreino;
+  const peso = plano.pesoReferencia || plano.proteinas / 1.8;
+  const entre = (n, min, max) => Math.round(Math.min(Math.max(n, min), max));
+  const atual = refeicoes[pos];
+  const proteinas = Math.max(atual.proteinas, entre(peso * c.alvoPorKg, c.alvoMin, c.alvoMax));
+  // 9 kcal por grama de proteína: sobra espaço para carboidrato na mesma refeição
+  const kcal = Math.max(atual.kcal, arred(proteinas * 9, 10));
+  const tirar = (campo, valor, passo) => {
+    const outros = refeicoes.reduce((t, r, i) => (i === pos ? t : t + r[campo]), 0);
+    let falta = valor - atual[campo], resto = outros;
+    return refeicoes.map((r, i) => {
+      if (i === pos) return valor;
+      const corte = resto > 0 ? arred(falta * r[campo] / resto, passo) : 0;
+      falta -= corte; resto -= r[campo];
+      return r[campo] - corte;
+    });
+  };
+  const novasP = tirar("proteinas", proteinas, 1), novasK = tirar("kcal", kcal, 10);
+  return refeicoes.map((r, i) => ({
+    ...r, kcal: novasK[i], proteinas: novasP[i],
+    ...(i === pos ? { proteinaMinima: entre(peso * c.minimoPorKg, c.minimoMin, c.minimoMax) } : {}),
   }));
 }
 
@@ -492,6 +525,10 @@ export function distribuirRefeicoes(plano, horarioTreino = "", trabalho = {}) {
 // un = peso de 1 unidade em gramas (para mostrar "2 ovos" em vez de "100g")
 // =========================================================
 // max = maior porção realista por refeição (em gramas)
+// min = menor porção que alguém serve de verdade (sem min, vale o mínimo do grupo, logo abaixo)
+// medida = [gramas, singular, plural] da medida caseira; passo = de quanto em quanto a porção muda
+// raro = pouco comum: a IA só pode usar se a pessoa pedir (ver alimentosDisponiveis)
+const MINIMO_DO_GRUPO = { "Bases": 60, "Pães e cereais": 30, "Proteínas": 50, "Laticínios": 30, "Frutas": 80, "Gorduras e complementos": 5, "Legumes": 50 };
 const A = (grupo, kcal, p, c, g, extra = {}) => ({ grupo, kcal, p, c, g, ...extra });
 
 export const ALIMENTOS = {
@@ -507,16 +544,16 @@ export const ALIMENTOS = {
   "Mandioca cozida":               A("Bases", 125, 0.6, 30.1, 0.3),
   "Inhame cozido":                 A("Bases", 97, 2.1, 23.2, 0.1),
   "Cuscuz de milho cozido":        A("Bases", 113, 2.2, 25.3, 0.7),
-  "Milho verde (lata, drenado)":   A("Bases", 98, 3.2, 17.1, 2.4, { max: 150 }),
+  "Milho verde (lata, drenado)":   A("Bases", 98, 3.2, 17.1, 2.4, { max: 150, min: 30 }),
   "Grão-de-bico cozido":           A("Bases", 164, 8.9, 27.4, 2.6),
   "Lentilha cozida":               A("Bases", 93, 6.3, 16.3, 0.5),
   // ---------- Pães e afins (café / lanches) ----------
   "Pão francês":                   A("Pães e cereais", 300, 8.0, 58.6, 3.1, { un: 50, unNome: ["pão francês", "pães franceses"], max: 150 }),
   "Pão de forma integral":         A("Pães e cereais", 253, 9.4, 49.9, 3.7, { un: 25, unNome: ["fatia de pão integral", "fatias de pão integral"], max: 125 }),
-  "Tapioca (goma hidratada)":      A("Pães e cereais", 240, 0.0, 59.0, 0.0, { max: 120 }),
-  "Aveia em flocos":               A("Pães e cereais", 394, 13.9, 66.6, 8.5, { max: 80 }),
+  "Tapioca (goma hidratada)":      A("Pães e cereais", 240, 0.0, 59.0, 0.0, { max: 120, medida: [20, "colher de sopa de goma de tapioca", "colheres de sopa de goma de tapioca"], passo: 20, min: 40 }),
+  "Aveia em flocos":               A("Pães e cereais", 394, 13.9, 66.6, 8.5, { max: 75, medida: [15, "colher de sopa de aveia em flocos", "colheres de sopa de aveia em flocos"], passo: 15, min: 30 }),
   "Pão de queijo":                 A("Pães e cereais", 363, 5.1, 34.2, 24.6, { un: 25, unNome: ["pão de queijo", "pães de queijo"], max: 100 }),
-  "Biscoito cream cracker":        A("Pães e cereais", 432, 10.1, 68.7, 14.4, { un: 6, unNome: ["biscoito cream cracker", "biscoitos cream cracker"], max: 48 }),
+  "Biscoito cream cracker":        A("Pães e cereais", 432, 10.1, 68.7, 14.4, { un: 6, unNome: ["biscoito cream cracker", "biscoitos cream cracker"], max: 48, min: 24 }),
   // ---------- Proteínas ----------
   "Peito de frango grelhado":      A("Proteínas", 159, 32.0, 0.0, 2.5, { max: 250 }),
   "Frango desfiado (peito cozido)": A("Proteínas", 163, 31.5, 0.0, 3.2, { max: 250 }),
@@ -525,26 +562,26 @@ export const ALIMENTOS = {
   "Carne moída refogada":          A("Proteínas", 212, 26.7, 0.0, 10.9, { max: 200 }),
   "Alcatra grelhada":              A("Proteínas", 241, 31.9, 0.0, 11.6, { max: 200 }),
   "Lombo de porco assado":         A("Proteínas", 210, 35.7, 0.0, 6.4, { max: 200 }),
-  "Fígado bovino grelhado":        A("Proteínas", 225, 29.9, 4.2, 9.0, { max: 150 }),
+  "Fígado bovino grelhado":        A("Proteínas", 225, 29.9, 4.2, 9.0, { max: 150, raro: true }),
   "Tilápia grelhada":              A("Proteínas", 128, 26.0, 0.0, 2.7, { max: 250 }),
   "Atum em lata (em água)":        A("Proteínas", 116, 25.5, 0.0, 0.8, { max: 150 }),
-  "Sardinha em lata (drenada)":    A("Proteínas", 208, 24.6, 0.0, 11.5, { max: 125 }),
+  "Sardinha em lata (drenada)":    A("Proteínas", 208, 24.6, 0.0, 11.5, { max: 125, raro: true }),
   "Ovo cozido ou mexido":          A("Proteínas", 146, 13.3, 0.6, 9.5, { un: 50, unNome: ["ovo", "ovos"], max: 200 }),
-  "Clara de ovo cozida":           A("Proteínas", 52, 10.9, 0.7, 0.2, { un: 33, unNome: ["clara", "claras"], max: 200 }),
-  "Peito de peru fatiado":         A("Proteínas", 105, 17.0, 3.0, 2.5, { un: 15, unNome: ["fatia de peito de peru", "fatias de peito de peru"], max: 60 }),
-  "Tofu":                          A("Proteínas", 64, 6.6, 2.1, 4.0, { max: 250 }),
+  "Clara de ovo cozida":           A("Proteínas", 52, 10.9, 0.7, 0.2, { un: 33, unNome: ["clara", "claras"], max: 200, min: 66 }),
+  "Peito de peru fatiado":         A("Proteínas", 105, 17.0, 3.0, 2.5, { un: 15, unNome: ["fatia de peito de peru", "fatias de peito de peru"], max: 60, min: 30 }),
+  "Tofu":                          A("Proteínas", 64, 6.6, 2.1, 4.0, { max: 250, raro: true, min: 80 }),
   "Whey protein":                  A("Proteínas", 400, 80.0, 10.0, 5.0, { un: 30, unNome: ["scoop de whey", "scoops de whey"], max: 40 }),
   // ---------- Laticínios ----------
-  "Leite integral":                A("Laticínios", 61, 2.9, 4.5, 3.2, { max: 400, ml: true }),
-  "Leite desnatado":               A("Laticínios", 35, 3.4, 5.0, 0.1, { max: 400, ml: true }),
+  "Leite integral":                A("Laticínios", 61, 2.9, 4.5, 3.2, { max: 400, ml: true, medida: [200, "copo de leite integral", "copos de leite integral"], passo: 100, min: 100 }),
+  "Leite desnatado":               A("Laticínios", 35, 3.4, 5.0, 0.1, { max: 400, ml: true, medida: [200, "copo de leite desnatado", "copos de leite desnatado"], passo: 100, min: 100 }),
   "Iogurte natural integral":      A("Laticínios", 51, 4.1, 1.9, 3.0, { un: 170, unNome: ["pote de iogurte natural", "potes de iogurte natural"], max: 340 }),
   "Iogurte natural desnatado":     A("Laticínios", 41, 3.8, 5.8, 0.3, { un: 170, unNome: ["pote de iogurte desnatado", "potes de iogurte desnatado"], max: 340 }),
-  "Queijo minas frescal":          A("Laticínios", 264, 17.4, 3.2, 20.2, { max: 60 }),
+  "Queijo minas frescal":          A("Laticínios", 264, 17.4, 3.2, 20.2, { max: 60, medida: [30, "fatia de queijo minas frescal", "fatias de queijo minas frescal"], passo: 30, min: 30 }),
   "Queijo muçarela":               A("Laticínios", 330, 22.6, 3.0, 25.2, { un: 20, unNome: ["fatia de muçarela", "fatias de muçarela"], max: 60 }),
-  "Ricota":                        A("Laticínios", 140, 12.6, 3.8, 8.1, { max: 100 }),
-  "Queijo cottage":                A("Laticínios", 98, 11.1, 3.4, 4.3, { max: 150 }),
-  "Requeijão cremoso":             A("Laticínios", 257, 9.6, 2.4, 23.4, { max: 30 }),
-  "Requeijão light":               A("Laticínios", 180, 11.0, 4.0, 13.0, { max: 40 }),
+  "Ricota":                        A("Laticínios", 140, 12.6, 3.8, 8.1, { max: 90, medida: [30, "fatia de ricota", "fatias de ricota"], passo: 30, min: 30 }),
+  "Queijo cottage":                A("Laticínios", 98, 11.1, 3.4, 4.3, { max: 150, medida: [25, "colher de sopa de queijo cottage", "colheres de sopa de queijo cottage"], passo: 25, min: 50 }),
+  "Requeijão cremoso":             A("Laticínios", 257, 9.6, 2.4, 23.4, { max: 30, medida: [15, "colher de sobremesa de requeijão cremoso", "colheres de sobremesa de requeijão cremoso"], passo: 15, min: 15 }),
+  "Requeijão light":               A("Laticínios", 180, 11.0, 4.0, 13.0, { max: 30, medida: [15, "colher de sobremesa de requeijão light", "colheres de sobremesa de requeijão light"], passo: 15, min: 15 }),
   // ---------- Frutas ----------
   "Banana prata":                  A("Frutas", 98, 1.3, 26.0, 0.1, { un: 70, unNome: ["banana prata", "bananas prata"], max: 210 }),
   "Banana nanica":                 A("Frutas", 92, 1.4, 23.8, 0.1, { un: 120, unNome: ["banana nanica", "bananas nanica"], max: 240 }),
@@ -552,45 +589,77 @@ export const ALIMENTOS = {
   "Pera":                          A("Frutas", 53, 0.6, 14.0, 0.1, { un: 150, unNome: ["pera", "peras"], max: 300 }),
   "Laranja":                       A("Frutas", 37, 1.0, 8.9, 0.1, { un: 150, unNome: ["laranja", "laranjas"], max: 300 }),
   "Mexerica (tangerina)":          A("Frutas", 38, 0.8, 9.6, 0.1, { un: 120, unNome: ["mexerica", "mexericas"], max: 240 }),
-  "Mamão papaia":                  A("Frutas", 40, 0.5, 10.4, 0.1, { max: 300 }),
-  "Melancia":                      A("Frutas", 33, 0.9, 8.1, 0.0, { max: 400 }),
-  "Abacaxi":                       A("Frutas", 48, 0.9, 12.3, 0.1, { max: 250 }),
-  "Manga":                         A("Frutas", 72, 0.4, 19.4, 0.2, { max: 250 }),
-  "Morango":                       A("Frutas", 30, 0.9, 6.8, 0.3, { max: 250 }),
-  "Uva":                           A("Frutas", 53, 0.7, 13.6, 0.2, { max: 200 }),
+  "Mamão papaia":                  A("Frutas", 40, 0.5, 10.4, 0.1, { max: 300, medida: [300, "mamão papaia", "mamões papaia"], passo: 150, min: 150 }),
+  "Melancia":                      A("Frutas", 33, 0.9, 8.1, 0.0, { max: 400, medida: [200, "fatia média de melancia", "fatias médias de melancia"], passo: 200, min: 200 }),
+  "Abacaxi":                       A("Frutas", 48, 0.9, 12.3, 0.1, { max: 240, medida: [80, "fatia média de abacaxi", "fatias médias de abacaxi"], passo: 80, min: 80 }),
+  "Manga":                         A("Frutas", 72, 0.4, 19.4, 0.2, { max: 200, medida: [200, "manga", "mangas"], passo: 100, min: 100 }),
+  "Morango":                       A("Frutas", 30, 0.9, 6.8, 0.3, { max: 225, medida: [150, "xícara de morango", "xícaras de morango"], passo: 75, min: 150 }),
+  "Uva":                           A("Frutas", 53, 0.7, 13.6, 0.2, { max: 160, medida: [160, "xícara de uva", "xícaras de uva"], passo: 80, min: 80 }),
   "Kiwi":                          A("Frutas", 51, 1.3, 11.5, 0.6, { un: 75, unNome: ["kiwi", "kiwis"], max: 225 }),
-  "Abacate":                       A("Frutas", 96, 1.2, 6.0, 8.4, { max: 150 }),
+  "Abacate":                       A("Frutas", 96, 1.2, 6.0, 8.4, { max: 150, medida: [30, "colher de sopa de abacate", "colheres de sopa de abacate"], passo: 30, min: 60 }),
   // ---------- Gorduras e complementos ----------
-  "Pasta de amendoim":             A("Gorduras e complementos", 588, 25.0, 20.0, 50.0, { max: 40 }),
-  "Castanha-do-pará":              A("Gorduras e complementos", 643, 14.5, 15.1, 63.5, { un: 4, unNome: ["castanha-do-pará", "castanhas-do-pará"], max: 20 }),
-  "Castanha de caju":              A("Gorduras e complementos", 570, 18.5, 29.1, 46.3, { max: 30 }),
-  "Chia":                          A("Gorduras e complementos", 486, 16.5, 42.1, 30.7, { max: 20 }),
+  "Pasta de amendoim":             A("Gorduras e complementos", 588, 25.0, 20.0, 50.0, { max: 30, medida: [15, "colher de sopa de pasta de amendoim", "colheres de sopa de pasta de amendoim"], passo: 15, min: 15 }),
+  "Castanha-do-pará":              A("Gorduras e complementos", 643, 14.5, 15.1, 63.5, { un: 4, unNome: ["castanha-do-pará", "castanhas-do-pará"], max: 20, min: 8 }),
+  "Castanha de caju":              A("Gorduras e complementos", 570, 18.5, 29.1, 46.3, { max: 30, medida: [2.5, "castanha de caju", "castanhas de caju"], passo: 5, min: 10 }),
+  "Chia":                          A("Gorduras e complementos", 486, 16.5, 42.1, 30.7, { max: 20, medida: [10, "colher de sopa de chia", "colheres de sopa de chia"], passo: 10, min: 10 }),
   "Azeite de oliva":               A("Gorduras e complementos", 884, 0.0, 0.0, 100.0, { un: 5, unNome: ["colher de chá de azeite do preparo", "colheres de chá de azeite do preparo"], max: 15 }),
-  "Manteiga":                      A("Gorduras e complementos", 726, 0.4, 0.1, 82.4, { max: 10 }),
-  "Mel":                           A("Gorduras e complementos", 309, 0.3, 84.0, 0.0, { max: 25 }),
+  "Manteiga":                      A("Gorduras e complementos", 726, 0.4, 0.1, 82.4, { max: 10, medida: [5, "colher de chá de manteiga", "colheres de chá de manteiga"], passo: 5, min: 5 }),
+  "Mel":                           A("Gorduras e complementos", 309, 0.3, 84.0, 0.0, { max: 20, medida: [10, "colher de sobremesa de mel", "colheres de sobremesa de mel"], passo: 10, min: 10 }),
   // ---------- Legumes e verduras (contam calorias) ----------
-  "Brócolis cozido":               A("Legumes", 25, 2.1, 4.4, 0.5, { max: 250 }),
-  "Cenoura cozida":                A("Legumes", 30, 0.8, 6.7, 0.2, { max: 200 }),
-  "Abóbora cabotiá cozida":        A("Legumes", 48, 1.4, 10.8, 0.7, { max: 250 }),
-  "Abobrinha refogada":            A("Legumes", 24, 1.1, 4.2, 0.8, { max: 250 }),
-  "Beterraba cozida":              A("Legumes", 32, 1.3, 7.2, 0.1, { max: 200 }),
-  "Chuchu cozido":                 A("Legumes", 19, 0.4, 4.8, 0.0, { max: 250 }),
-  "Vagem cozida":                  A("Legumes", 25, 1.8, 5.4, 0.2, { max: 200 }),
+  "Brócolis cozido":               A("Legumes", 25, 2.1, 4.4, 0.5, { max: 150 }),
+  "Cenoura cozida":                A("Legumes", 30, 0.8, 6.7, 0.2, { max: 150 }),
+  "Abóbora cabotiá cozida":        A("Legumes", 48, 1.4, 10.8, 0.7, { max: 150 }),
+  "Abobrinha refogada":            A("Legumes", 24, 1.1, 4.2, 0.8, { max: 150 }),
+  "Beterraba cozida":              A("Legumes", 32, 1.3, 7.2, 0.1, { max: 150 }),
+  "Chuchu cozido":                 A("Legumes", 19, 0.4, 4.8, 0.0, { max: 150 }),
+  "Vagem cozida":                  A("Legumes", 25, 1.8, 5.4, 0.2, { max: 150 }),
   "Couve refogada":                A("Legumes", 90, 1.7, 8.7, 6.6, { max: 150 }),
 };
 export const NOMES_ALIMENTOS = Object.keys(ALIMENTOS);
 
+// De quanto em quanto a porção muda, e a menor e a maior porção (sempre múltiplas do passo)
+const passoDe = (a) => a.un || a.passo || 5;
+export function limitesDaPorcao(nome) {
+  const a = ALIMENTOS[nome], passo = passoDe(a);
+  return {
+    passo,
+    min: Math.max(passo, Math.ceil((a.min ?? (a.un ? passo : MINIMO_DO_GRUPO[a.grupo])) / passo) * passo),
+    max: Math.max(passo, Math.floor((a.max || 400) / passo) * passo),
+  };
+}
+
 // Texto da tabela para o prompt (gerado do banco acima)
-export const TABELA_ALIMENTOS = (() => {
+export function tabelaAlimentos(nomes = NOMES_ALIMENTOS) {
   const grupos = {};
-  for (const [nome, a] of Object.entries(ALIMENTOS)) {
-    (grupos[a.grupo] ||= []).push(
-      `${nome}${a.un ? ` (1 un ≈ ${a.un}g)` : ""}: ${a.kcal} kcal | P ${a.p} | C ${a.c} | G ${a.g} | máx ${a.max || 400}g`
-    );
+  for (const nome of nomes) {
+    const a = ALIMENTOS[nome], { min, max } = limitesDaPorcao(nome);
+    const medida = a.un ? ` (1 un ≈ ${a.un}g)` : a.medida ? ` (1 ${a.medida[1]} ≈ ${a.medida[0]}g)` : "";
+    (grupos[a.grupo] ||= []).push(`${nome}${medida}: ${a.kcal} kcal | P ${a.p} | C ${a.c} | G ${a.g} | mín ${min}g | máx ${max}g`);
   }
   return "\nValores por 100g (TACO/USDA, aproximados)\n" +
     Object.entries(grupos).map(([g, linhas]) => `[${g}]\n${linhas.join("\n")}`).join("\n");
-})();
+}
+export const TABELA_ALIMENTOS = tabelaAlimentos();
+
+// ---- Alimentos pouco comuns (fígado, sardinha em lata, tofu): fora do cardápio, a não ser que a pessoa peça ----
+const PALAVRA_RARO = { "Fígado bovino grelhado": "figado|visceras|miudos", "Sardinha em lata (drenada)": "sardinha", "Tofu": "tofu" };
+const NEGACAO = "nao|nem|sem|evit\\w*|exclu\\w*|tir\\w*|retir\\w*|alergi\\w*|intoler\\w*|odei\\w*|detest\\w*|restric\\w*";
+const DOENCA = "gordura|esteatose|doenca|problema|hepatic\\w*|cirrose";
+const GOSTO = "gost\\w*|ador\\w*|amo|ama|prefer\\w*|prefir\\w*|favorit\\w*|obrigat\\w*|quer|quero|inclu\\w*|coloc\\w*";
+
+function pediuAlimento(palavra, restricoes, observacoes) {
+  const r = semAcento(restricoes), o = semAcento(observacoes);
+  if (new RegExp(`\\b(${NEGACAO}|${DOENCA})\\b[^.;,\\n]*\\b(${palavra})`).test(`${r}\n${o}`)) return false;
+  // Na ficha, citar o nome sozinho pode ser uma restrição: precisa dizer que gosta
+  if (new RegExp(`(?<!\\bnao )\\b(${GOSTO})\\b[^.;\\n]*\\b(${palavra})`).test(`${r}\n${o}`)) return true;
+  // Nos pedidos, citar já é pedir (a não ser que a frase tenha uma negação)
+  return o.split(/[.;\n]/).some((frase) => new RegExp(`\\b(${palavra})`).test(frase) && !new RegExp(`\\b(${NEGACAO})\\b`).test(frase));
+}
+
+export function alimentosDisponiveis(restricoes = "", observacoes = "") {
+  const semCarne = /vegan|vegetarian|plant.?based/.test(semAcento(`${restricoes} ${observacoes}`));
+  return NOMES_ALIMENTOS.filter((n) => !ALIMENTOS[n].raro || (n === "Tofu" && semCarne) || pediuAlimento(PALAVRA_RARO[n], restricoes, observacoes));
+}
 
 // =========================================================
 // 4) SCHEMA E VALIDAÇÃO DA DIETA (Structured Outputs)
@@ -601,7 +670,7 @@ export const TABELA_ALIMENTOS = (() => {
 const chaveRefeicao = (i) => `refeicao_${i + 1}`;
 const OPCOES = ["opcao_1", "opcao_2", "opcao_3"];
 
-export function criarSchemaDieta(agenda) {
+export function criarSchemaDieta(agenda, nomes = NOMES_ALIMENTOS) {
   const chaves = agenda.map((_, i) => chaveRefeicao(i));
   return {
     type: "object",
@@ -630,7 +699,7 @@ export function criarSchemaDieta(agenda) {
               additionalProperties: false,
               required: ["alimento", "gramas"],
               properties: {
-                alimento: { type: "string", enum: NOMES_ALIMENTOS },
+                alimento: { type: "string", enum: nomes },
                 gramas: { type: "integer" },
               },
             },
@@ -682,6 +751,15 @@ function descreverItem({ alimento, gramas }) {
     if (inteiro >= 1 && Math.abs(qtd - inteiro) < 0.1) {
       const nome = inteiro > 1 ? a.unNome[1] : a.unNome[0];
       return `${inteiro} ${nome} (${gramas}g)`;
+    }
+  }
+  if (a?.medida) {
+    const [peso, um, varios] = a.medida;
+    const metades = (gramas / peso) * 2;
+    if (metades >= 1 && Number.isInteger(metades)) {
+      const inteiras = Math.floor(metades / 2);
+      const qtd = `${inteiras || ""}${metades % 2 ? "½" : ""}`;
+      return `${qtd} ${metades > 2 ? varios : um} (${gramas}${a.ml ? "ml" : "g"})`;
     }
   }
   return `${gramas}${a?.ml ? "ml" : "g"} de ${alimento.charAt(0).toLowerCase()}${alimento.slice(1)}`;
@@ -746,19 +824,14 @@ export function prepararDieta(dietaIA, agenda = null) {
 // alimentos; quem fecha a conta é o código. Vale para as 3 opções: o aluno pode comer
 // qualquer uma e continua dentro da meta do dia. Não altera a dieta recebida.
 const toleranciaKcal = (meta) => Math.max(meta.kcal * CONFIG.toleranciaRefeicao, CONFIG.toleranciaRefeicaoKcal);
-const maximoDe = (a) => (a.un ? Math.max(1, Math.floor((a.max || 400) / a.un)) * a.un : a.max || 400);
 
-function acertarGramas(itens, meta) {
-  const validos = (itens || []).filter((it) => ALIMENTOS[it.alimento] && it.gramas > 0);
-  if (!validos.length) return validos;
-  const limitar = (a, g) => {
-    const passo = a.un || 5;
-    return Math.min(Math.max(passo, Math.round(g / passo) * passo), maximoDe(a));
-  };
+// Devolve { itens, custo, resolvido }: resolvido = calorias na faixa e proteína mínima (pós-treino) atingida
+function otimizarGramas(validos, meta) {
+  const limitar = ({ passo, min, max }, g) => Math.min(Math.max(min, Math.round(g / passo) * passo), max);
   // Primeiro escala tudo na mesma proporção; depois faz o ajuste fino de 5g ou 1 unidade
   const kcalDaIA = validos.reduce((t, it) => t + (ALIMENTOS[it.alimento].kcal * it.gramas) / 100, 0);
   const escala = meta.kcal / kcalDaIA;
-  const itensBase = validos.map((it) => ({ a: ALIMENTOS[it.alimento], original: it.gramas * escala }));
+  const itensBase = validos.map((it) => ({ a: ALIMENTOS[it.alimento], lim: limitesDaPorcao(it.alimento), original: it.gramas * escala }));
   const somar = (gramas, campo) => gramas.reduce((t, g, i) => t + (itensBase[i].a[campo] * g) / 100, 0);
   // Peso maior = mais importante: calorias, depois proteína, depois manter a proporção que a IA montou
   const custo = (gramas) => {
@@ -766,12 +839,14 @@ function acertarGramas(itens, meta) {
     const fora = desvio > toleranciaKcal(meta) ? 5 : 0;
     const kcal = desvio / meta.kcal;
     const falta = meta.proteinas ? Math.max(0, meta.proteinas - somar(gramas, "p")) / meta.proteinas : 0;
+    const sobra = meta.proteinas ? Math.max(0, somar(gramas, "p") - meta.proteinas * 1.1) / meta.proteinas : 0; // carne demais tira o lugar do arroz
     const gordura = meta.gorduras ? Math.abs(somar(gramas, "g") - meta.gorduras) / meta.gorduras : 0;
     const mudanca = gramas.reduce((t, g, i) => t + Math.abs(Math.log(g / itensBase[i].original)), 0) / gramas.length;
-    return fora + kcal * 20 + falta * 5 + gordura * 2 + mudanca * 0.3;
+    const abaixo = meta.proteinaMinima ? Math.max(0, meta.proteinaMinima - somar(gramas, "p")) : 0; // pós-treino
+    return fora + (abaixo > 0 ? 3 + abaixo : 0) + kcal * 20 + falta * 5 + sobra * 2 + gordura * (meta.pesoGordura || 2) + mudanca * 0.3;
   };
 
-  let atual = itensBase.map(({ a, original }) => limitar(a, original));
+  let atual = itensBase.map(({ lim, original }) => limitar(lim, original));
   let melhor = custo(atual);
   for (let volta = 0; volta < 300; volta++) {
     let proximo = null;
@@ -779,10 +854,10 @@ function acertarGramas(itens, meta) {
       const c = custo(gramas);
       if (c < melhor - 1e-9) { melhor = c; proximo = gramas; }
     };
-    const kcalDoPasso = (i) => (itensBase[i].a.kcal * (itensBase[i].a.un || 5)) / 100;
+    const kcalDoPasso = (i) => (itensBase[i].a.kcal * itensBase[i].lim.passo) / 100;
     const mover = (gramas, i, sentido, passos = 1) => {
-      const { a } = itensBase[i];
-      const g = limitar(a, gramas[i] + sentido * passos * (a.un || 5));
+      const { lim } = itensBase[i];
+      const g = limitar(lim, gramas[i] + sentido * passos * lim.passo);
       return g === gramas[i] ? null : gramas.map((x, k) => (k === i ? g : x));
     };
     for (let i = 0; i < atual.length; i++) {
@@ -801,7 +876,85 @@ function acertarGramas(itens, meta) {
     if (!proximo) break;
     atual = proximo;
   }
-  return validos.map((it, i) => ({ ...it, gramas: atual[i] }));
+  return {
+    itens: validos.map((it, i) => ({ ...it, gramas: atual[i] })),
+    custo: melhor,
+    resolvido: Math.abs(somar(atual, "kcal") - meta.kcal) <= toleranciaKcal(meta) && !(somar(atual, "p") < (meta.proteinaMinima || 0)),
+  };
+}
+
+// O mesmo alimento listado duas vezes vira um item só (senão apareceriam duas porções pequenas)
+function juntarRepetidos(itens) {
+  const porNome = new Map();
+  for (const it of itens || []) {
+    if (!ALIMENTOS[it.alimento] || !(it.gramas > 0)) continue;
+    const antes = porNome.get(it.alimento);
+    porNome.set(it.alimento, antes ? { ...antes, gramas: antes.gramas + it.gramas } : { ...it });
+  }
+  return [...porNome.values()];
+}
+
+// Pode sair da refeição sem descaracterizar o prato: nunca o azeite do preparo, a última fonte
+// de proteína nem a última base (arroz, pão...)
+const PROTEICOS = ["Proteínas", "Laticínios"], ENERGETICOS = ["Bases", "Pães e cereais"];
+function podeSair(itens, i) {
+  const grupo = ALIMENTOS[itens[i].alimento].grupo;
+  if (itens[i].alimento === AZEITE || itens.length <= 2) return false;
+  const familia = [PROTEICOS, ENERGETICOS].find((f) => f.includes(grupo));
+  return !familia || itens.some((it, k) => k !== i && familia.includes(ALIMENTOS[it.alimento].grupo));
+}
+
+// Se as porções mínimas não cabem na meta, tira um item (melhor uma fruta a menos do que 15g de uva)
+function encaixar(itens, meta) {
+  let atual = juntarRepetidos(itens);
+  if (!atual.length) return { itens: atual, custo: Infinity, resolvido: false };
+  let melhor = otimizarGramas(atual, meta);
+  while (!melhor.resolvido) {
+    const semUm = atual.flatMap((_, i) => {
+      if (!podeSair(atual, i)) return [];
+      const lista = atual.filter((_x, k) => k !== i);
+      return [{ lista, ...otimizarGramas(lista, meta) }];
+    }).sort((a, b) => a.custo - b.custo)[0];
+    if (!semUm || semUm.custo >= melhor.custo) break;
+    atual = semUm.lista;
+    melhor = semUm;
+  }
+  return melhor;
+}
+const acertarGramas = (itens, meta) => encaixar(itens, meta).itens;
+
+// Pós-treino: se nem com as porções ajustadas a opção chega na proteína mínima (ex.: só fruta e
+// iogurte), entra uma proteína comum que combine com a refeição e que a pessoa possa comer.
+const PROTEINAS_DE_REFORCO = [
+  ["Frango desfiado (peito cozido)", /frango|\bave|carne|vegetarian|vegan/],
+  ["Ovo cozido ou mexido", /\bovo|vegan/],
+  ["Atum em lata (em água)", /atum|peixe|frutos do mar|carne|vegetarian|vegan/],
+  ["Queijo cottage", /queijo|lactose|leite|laticinio|caseina|vegan/],
+  ["Iogurte natural desnatado", /iogurte|lactose|leite|laticinio|caseina|vegan/],
+];
+function reforcarProteina(opcao, meta, nomeRefeicao, naoPode, usados) {
+  const base = encaixar(opcao.itens, meta);
+  const proteina = base.itens.reduce((t, it) => t + (ALIMENTOS[it.alimento].p * it.gramas) / 100, 0);
+  if (!meta.proteinaMinima || proteina >= meta.proteinaMinima) return { ...opcao, itens: base.itens };
+  // Na dúvida não acrescenta: basta o alimento ser citado nas restrições para ficar de fora
+  const reforcos = PROTEINAS_DE_REFORCO
+    .filter(([nome, proibido]) => !proibido.test(naoPode) && !opcao.itens.some((it) => it.alimento === nome))
+    .map(([nome]) => ({ alimento: nome, gramas: limitesDaPorcao(nome).min }));
+  const testar = (listas) => listas
+    .filter((itens) => !combinacaoEstranha(nomeRefeicao, { itens }))
+    .map((itens) => encaixar(itens, meta))
+    .filter((t) => t.resolvido && !combinacaoEstranha(nomeRefeicao, t));
+  // Primeiro tenta manter a refeição inteira; se não couber, fica a proteína com um dos itens
+  // que já estavam nela ou, em último caso, com pão ou tapioca
+  const bases = [["Pão de forma integral", /gluten|celiac|\bpao\b|paes|trigo/], ["Tapioca (goma hidratada)", /tapioca|mandioca/]]
+    .filter(([, proibido]) => !proibido.test(naoPode)).map(([nome]) => ({ alimento: nome, gramas: limitesDaPorcao(nome).min }));
+  const principal = /almo|jantar/i.test(nomeRefeicao);
+  let tentativas = testar(reforcos.map((x) => [...opcao.itens, x]));
+  if (!tentativas.length && !principal) tentativas = testar(reforcos.flatMap((x) => opcao.itens.map((it) => [it, x])));
+  if (!tentativas.length && !principal) tentativas = testar(reforcos.flatMap((x) => bases.map((b) => [b, x])));
+  const nota = (t) => t.custo + (t.itens.some((it) => usados.has(it.alimento) && ALIMENTOS[it.alimento].grupo === "Proteínas") ? 1 : 0);
+  const melhor = tentativas.sort((a, b) => nota(a) - nota(b))[0];
+  return { ...opcao, itens: (melhor || base).itens };
 }
 
 // O azeite do preparo entra na conta: todo almoço e jantar tem pelo menos 1 colher de chá.
@@ -823,28 +976,55 @@ export function incluirAzeiteDoPreparo(dietaIA, agenda, restricoes = "") {
 const principaisFaltam = (metas, totais, principais, campo) => Math.max(0, metas.reduce((t, m, i) =>
   (principais.includes(i) || !totais[i] ? t : t + (m[campo] || 0) - totais[i][campo]), 0));
 
-export function ajustarPorcoes(dietaIA, metas) {
+// Quanto o dia fica longe das metas (0 = dentro da folga): calorias, proteína e gordura
+function desvioDoDia(opcoes, metas) {
+  const soma = (campo) => opcoes.reduce((t, o) => t + (o?.itens ? calcularOpcao(o)[campo] : 0), 0);
+  const alvo = (campo) => metas.reduce((t, m, i) => (opcoes[i]?.itens ? t + (m[campo] || 0) : t), 0);
+  const razao = (campo) => (alvo(campo) ? soma(campo) / alvo(campo) : 1);
+  const fora = (valor, min, max) => Math.max(0, min - valor, valor - max);
+  return fora(razao("kcal"), 0.97, 1.03) * 3 + fora(razao("proteinas"), 0.93, 1.4) + fora(razao("gorduras"), 0.93, 1.2);
+}
+
+// restricoes: texto da ficha + observações (só é usado para não acrescentar o que a pessoa não come)
+export function ajustarPorcoes(dietaIA, metas, restricoes = "") {
+  // O quiz junta os favoritos no fim deste texto ("Alimentos OBRIGATÓRIOS na dieta: ..."): não são restrição
+  const naoPode = semAcento(restricoes).replace(/alimentos obrigatorios na dieta:[^.\n]*/g, "");
   const originais = dietaIA?.refeicoes || [];
-  const refeicoes = originais.map((r, i) => ({
-    ...r,
-    opcoes: (r.opcoes || []).map((o) => (o.itens && metas[i]?.kcal ? { ...o, itens: acertarGramas(o.itens, metas[i]) } : o)),
-  }));
+  const refeicoes = originais.map((r, i) => {
+    const usados = new Set(); // para o reforço não repetir a mesma proteína nas 3 opções
+    return {
+      ...r,
+      opcoes: (r.opcoes || []).map((o) => {
+        if (!o.itens || !metas[i]?.kcal) return o;
+        const nova = reforcarProteina(o, metas[i], metas[i].nome, naoPode, usados);
+        nova.itens.forEach((it) => usados.add(it.alimento));
+        return nova;
+      }),
+    };
+  });
 
   // Se o café e os lanches ficaram com pouca proteína ou gordura, o almoço e o jantar
-  // compensam (mais frango ou azeite, menos arroz), sem mudar as calorias de cada refeição.
+  // compensam (mais frango ou azeite, menos arroz), e as calorias de cada refeição continuam na faixa dela.
   const principais = metas.flatMap((m, i) => (/Almoço|Jantar/.test(m.nome) && refeicoes[i] ? [i] : []));
   const qtdOpcoes = Math.max(0, ...refeicoes.map((r) => r.opcoes.length));
   for (let j = 0; principais.length && j < qtdOpcoes; j++) {
     const totais = refeicoes.map((r) => (r.opcoes[j]?.itens ? calcularOpcao(r.opcoes[j]) : null));
     const falta = (campo) => principaisFaltam(metas, totais, principais, campo) / principais.length;
     const extraP = falta("proteinas"), extraG = falta("gorduras");
-    if (extraP <= 0 && extraG <= 0) continue;
-    for (const i of principais) {
-      const original = originais[i].opcoes[j];
-      if (!original?.itens) continue;
-      const meta = { ...metas[i], proteinas: metas[i].proteinas + extraP, gorduras: metas[i].gorduras + extraG };
-      refeicoes[i].opcoes[j] = { ...original, itens: acertarGramas(original.itens, meta) };
-    }
+    // Calorias que sobraram ou faltaram nos lanches (porção mínima): compensa aqui, sem sair da faixa da refeição
+    const saldoK = metas.reduce((t, m, i) => (principais.includes(i) || !totais[i] ? t : t + m.kcal - totais[i].kcal), 0) / principais.length;
+    if (extraP <= 0 && extraG <= 0 && Math.abs(saldoK) < 10) continue;
+    // Testa alguns equilíbrios entre proteína e gordura e fica com o que deixa o DIA mais perto das metas
+    const atual = refeicoes.map((r) => r.opcoes[j]);
+    const variantes = [atual, ...[2, 5, 10].map((pesoGordura) => atual.map((opcao, i) => {
+      const original = originais[i].opcoes?.[j];
+      if (!principais.includes(i) || !original?.itens) return opcao;
+      const limiteK = metas[i].kcal * CONFIG.toleranciaRefeicao * 0.7;
+      const kcal = metas[i].kcal + Math.min(Math.max(saldoK, -limiteK), limiteK);
+      return { ...original, itens: acertarGramas(original.itens, { ...metas[i], kcal, pesoGordura, proteinas: metas[i].proteinas + extraP, gorduras: metas[i].gorduras + extraG }) };
+    }))];
+    const melhor = variantes.map((dia) => ({ dia, nota: desvioDoDia(dia, metas) })).reduce((a, b) => (b.nota < a.nota ? b : a));
+    for (const i of principais) refeicoes[i].opcoes[j] = melhor.dia[i];
   }
   return { ...dietaIA, refeicoes };
 }
@@ -914,7 +1094,8 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
     if (!meta) return;
     (r.opcoes || []).forEach((o, j) => {
       for (const it of o.itens || []) {
-        const max = ALIMENTOS[it.alimento]?.max || 400;
+        const { min, max } = limitesDaPorcao(it.alimento);
+        if (it.gramas < min) erros.push(`${r.nome}, opção ${j + 1}: ${it.gramas}g de ${it.alimento} é uma porção pequena demais (mínimo ${min}g). Aumente a porção ou tire o alimento.`);
         if (it.gramas > max) erros.push(`${r.nome}, opção ${j + 1}: ${it.gramas}g de ${it.alimento} passa do máximo realista (${max}g). Use outro alimento para completar.`);
       }
       if (/almo|jantar/i.test(r.nome) && o.itens && !o.itens.some((it) => /Arroz|Feijão|Macarrão|Batata|Mandioca|Cuscuz|Grão|Lentilha|Inhame/.test(it.alimento))) {
@@ -923,6 +1104,9 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
       if (o.itens && !o.itens.length) erros.push(`${r.nome}, opção ${j + 1}: está vazia. Monte a refeição completa.`);
       const estranha = combinacaoEstranha(r.nome, o);
       if (estranha) erros.push(`${r.nome}, opção ${j + 1}: ${estranha}`);
+      if (meta.proteinaMinima && o.proteinas < meta.proteinaMinima) {
+        erros.push(`${r.nome}, opção ${j + 1}: tem ${o.proteinas}g de proteína; o pós-treino precisa de pelo menos ${meta.proteinaMinima}g. Inclua uma boa fonte de proteína (frango, carne magra, ovos, atum, iogurte, cottage), respeitando as restrições.`);
+      }
       const tolerancia = toleranciaKcal(meta);
       if (Math.abs(o.kcal - meta.kcal) > tolerancia) {
         erros.push(`${r.nome}, opção ${j + 1}: dá ${o.kcal} kcal pela tabela, mas o alvo é ${meta.kcal} kcal (±${Math.round(tolerancia)} kcal). ${o.kcal < meta.kcal ? "AUMENTE as gramas ou acrescente alimentos" : "DIMINUA as gramas"}.`);
@@ -973,8 +1157,8 @@ export function validarNutrientesPorGenero(dieta, perfil) {
   for (let j = 0; j < 3; j++) {
     const alimentos = (dieta?.refeicoes || []).flatMap((r) => (r.opcoes?.[j]?.itens || []).map((i) => i.alimento));
     if (!alimentos.length) continue;
-    if (!alimentos.some((a) => FONTES_FERRO.test(a))) erros.push(`Somando as opções ${j + 1}, falta fonte de ferro (feijão, lentilha, carne vermelha, sardinha, couve ou tofu), respeitando as restrições da aluna.`);
-    if (!alimentos.some((a) => FONTES_CALCIO.test(a))) erros.push(`Somando as opções ${j + 1}, falta fonte de cálcio (leite, iogurte, queijo; ou couve, tofu, sardinha, chia), respeitando as restrições da aluna.`);
+    if (!alimentos.some((a) => FONTES_FERRO.test(a))) erros.push(`Somando as opções ${j + 1}, falta fonte de ferro (feijão, lentilha, carne vermelha magra ou couve), respeitando as restrições da aluna.`);
+    if (!alimentos.some((a) => FONTES_CALCIO.test(a))) erros.push(`Somando as opções ${j + 1}, falta fonte de cálcio (leite, iogurte, queijo; ou couve, chia), respeitando as restrições da aluna.`);
   }
   return erros;
 }

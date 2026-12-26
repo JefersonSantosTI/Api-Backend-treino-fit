@@ -30,7 +30,7 @@ const cenarios = function* () {
           for (const lesoes of LESOES) {
             const dias = diasDeTreino(n);
             const { permitidos } = exerciciosPermitidos(lesoes, { semMetabolico: estrategia.semMetabolico, nivel });
-            const plano = montarPlanoSemanal(genero, dias, estrategia, permitidos);
+            const plano = montarPlanoSemanal(genero, dias, estrategia, permitidos, nivel);
             for (const daIA of [[], treinoAleatorio(dias, permitidos)]) {
               const semana = sanitizarTreino(aplicarEnfase(daIA, plano, { permitidos, nivel, objetivo: estrategia.objetivo }), permitidos);
               yield { genero, n, nivel, lesoes, dias, permitidos, plano, semana, quem: JSON.stringify({ genero, n, caso: estrategia.caso, nivel, lesoes, semana }) };
@@ -42,7 +42,7 @@ test("a semana respeita a ênfase do gênero mesmo quando a IA ignora a divisão
   for (const { plano, semana, quem } of cenarios()) {
     const { fatiaInferior, porGrupo } = contarSeries(semana);
     assert.ok(fatiaInferior >= plano.inferior.min && fatiaInferior <= plano.inferior.max, `${fatiaInferior} ${quem}`);
-    for (const [g, s] of Object.entries(porGrupo)) if (!["Core", "Metabólico"].includes(g)) assert.ok(s <= 20, `${g} ${s} ${quem}`);
+    for (const [g, s] of Object.entries(porGrupo)) if (!["Core", "Metabólico"].includes(g)) assert.ok(s <= plano.maxSeriesGrupo, `${g} ${s} ${quem}`);
   }
 });
 
@@ -114,4 +114,22 @@ test("conferência de vídeos avisa os dois lados", () => {
   assert.equal(r.semArquivo.length, 1);
   assert.deepEqual(r.semExercicio, ["remada-alta.mp4"]);
   assert.deepEqual(r.jaTemVideo, ["Crucifixo Reto"]);
+});
+
+test("avançada de 6 dias: glúteo no sábado, 7 exercícios e até 24 séries; os outros não mudam", () => {
+  const dias = diasDeTreino(6);
+  const semanaDe = (genero, nivel, d = dias) => {
+    const { permitidos } = exerciciosPermitidos("", { nivel });
+    const plano = montarPlanoSemanal(genero, d, ESTRATEGIAS[1], permitidos, nivel);
+    return { plano, semana: aplicarEnfase([], plano, { permitidos, nivel, objetivo: "hipertrofia" }) };
+  };
+  const { plano, semana } = semanaDe("Feminino", "Avançado");
+  assert.equal(plano.maxSeriesGrupo, 24);
+  assert.equal(semana[5].exercicios.length, 7);
+  assert.equal(contarSeries([semana[5]]).porGrupo["Glúteos"] > 0, true);
+  assert.ok(contarSeries(semana).porGrupo["Glúteos"] > 20);
+  for (const r of [semanaDe("Feminino", "Iniciante"), semanaDe("Feminino", "Intermediário"), semanaDe("Masculino", "Avançado"), semanaDe("Feminino", "Avançado", diasDeTreino(5))]) {
+    assert.equal(r.plano.maxSeriesGrupo, 20);
+  }
+  assert.equal(semanaDe("Feminino", "Intermediário").plano.semana[5].grupos["Glúteos"], undefined);
 });

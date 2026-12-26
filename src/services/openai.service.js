@@ -1,7 +1,7 @@
 import { openai, MODELO, gerarJsonValidado } from "./openaiClient.js";
 import gerarDadosTreino from "./geradorTreinoIA.js";
 import {
-  normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes, TABELA_ALIMENTOS,
+  normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes, tabelaAlimentos, alimentosDisponiveis,
   criarSchemaDieta, lerDietaDaIA, refeicoesFaltando, validarDieta, prepararDieta, ajustarPorcoes, incluirAzeiteDoPreparo, totaisPorOpcao, validarNutrientesPorGenero, dicaPorGenero, formatarDietaParaApp, formatarDietaMarkdown,
 } from "./calculosNutricionais.js";
 
@@ -46,13 +46,13 @@ function blocoMetas(plano, refeicoes) {
 - Proteínas: ${plano.proteinas}g | Carboidratos: ${plano.carboidratos}g | Gorduras: ${plano.gorduras}g
 - Água: ${plano.aguaLitros} L/dia
 - Refeições do dia (horários já definidos pelo sistema):
-${refeicoes.map((r) => `  • ${r.horario} - ${r.nome}: ~${r.kcal} kcal, ~${r.proteinas}g de proteína, ~${r.gorduras}g de gordura${r.noTrabalho ? " [NO TRABALHO]" : ""}`).join("\n")}`;
+${refeicoes.map((r) => `  • ${r.horario} - ${r.nome}: ~${r.kcal} kcal, ~${r.proteinas}g de proteína, ~${r.gorduras}g de gordura${r.proteinaMinima ? ` (PÓS-TREINO: no mínimo ${r.proteinaMinima}g de proteína em CADA opção)` : ""}${r.noTrabalho ? " [NO TRABALHO]" : ""}`).join("\n")}`;
 }
 
 // Estratégia de nutricionista esportivo conforme o objetivo calculado
 function estrategiaAlimentar(plano) {
   const comum = `- Variedade de verdade: use pelo menos 4 proteínas diferentes no dia e alterne frutas; as 3 opções de cada horário devem ser realmente diferentes (outra proteína, outra base, outra fruta).
-- Realismo: porções que uma pessoa come de fato, com alimentos de supermercado/feira. Respeite o "máx" de cada alimento.`;
+- Realismo: porções que uma pessoa come de fato, com alimentos de supermercado/feira. Respeite o "mín" e o "máx" de cada alimento.`;
   if (plano.objetivoAplicado === "emagrecimento") {
     return `ESTRATÉGIA (EMAGRECIMENTO — déficit com saciedade):
 - Proteína magra em TODAS as refeições (frango, peixe, atum, patinho, ovos/claras, iogurte, cottage, peito de peru).
@@ -90,7 +90,7 @@ ${comum}`;
 function orientacaoPorGenero(p) {
   if (p.genero === "Feminino") {
     return `CARDÁPIO PARA MULHER (conferido pelo sistema):
-- Em cada dia (somando as opções 1, as 2 ou as 3): pelo menos 1 fonte de ferro (feijão, lentilha, carne vermelha magra, sardinha, couve, tofu) e pelo menos 1 fonte de cálcio (leite, iogurte, queijo; ou couve, tofu, sardinha, chia). Respeite as restrições.
+- Em cada dia (somando as opções 1, as 2 ou as 3): pelo menos 1 fonte de ferro (feijão, lentilha, carne vermelha magra, couve) e pelo menos 1 fonte de cálcio (leite, iogurte, queijo; ou couve, chia). Respeite as restrições.
 - Junte o ferro com vitamina C na mesma refeição ou logo depois (laranja, mexerica, kiwi, morango, abacaxi).
 - Bastante fibra (feijão, aveia, fruta inteira, legumes) e gordura boa todos os dias. Porções menores que as de um homem, sem cortar carboidrato nem gordura.
 - Carboidrato antes e depois dos treinos de perna e glúteo, que são os mais pesados da semana.`;
@@ -103,7 +103,7 @@ function orientacaoPorGenero(p) {
   return "";
 }
 
-const REGRAS_ALIMENTARES = `REGRAS DO CARDÁPIO
+const regrasAlimentares = (alimentos) => `REGRAS DO CARDÁPIO
 1. Comida brasileira de verdade, barata e fácil de achar. Almoço e jantar: base de arroz e feijão (ou mandioca, batata, macarrão, cuscuz) + proteína acessível (frango, patinho, ovos, peixe, carne moída) + salada/legumes à vontade.
 2. Cada opção é uma refeição COMPLETA e combinada, com quantidades em gramas ou unidades caseiras (ex.: "2 ovos mexidos + 1 pão francês + 1 banana").
 3. As 3 opções de cada horário têm calorias e proteína parecidas, mas são realmente diferentes entre si (no almoço e jantar, cada opção com uma proteína principal diferente).
@@ -112,7 +112,9 @@ const REGRAS_ALIMENTARES = `REGRAS DO CARDÁPIO
 6. Combinações reais (conferidas pelo sistema): nos lanches e no café, carne/peixe/atum/frango só dentro de um pão, tapioca, cuscuz, batata ou arroz, e NUNCA junto com iogurte ou leite. Lanche doce = iogurte/leite + fruta + aveia/castanha/mel. Lanche salgado = pão/tapioca/cuscuz + ovo, frango, atum, peito de peru ou queijo. Frutas e iogurte em unidades inteiras (1 maçã, 1 pote).
 7. Sem suplementos caros nem itens gourmet. Whey só se o aluno citar que já usa.
 8. Tabela de referência (por 100g). Exemplo de conta: 200g de arroz branco = 256 kcal; 150g de frango = 239 kcal; 150g de feijão = 114 kcal -> almoço de ~610 kcal. Para bater metas altas, AUMENTE AS GRAMAS.
-${TABELA_ALIMENTOS}`;
+${tabelaAlimentos(alimentos)}
+9. Porção de verdade: nunca coloque uma quantidade pequena só para fechar as calorias (nada de 15g de uva ou 20g de abacaxi). Fruta é 1 unidade, 1 fatia ou pelo menos ½ xícara. Se não couber a porção mínima, tire o alimento e aumente outro.
+10. Alimentos comuns: nada de fígado, vísceras, sardinha em lata ou itens difíceis de achar, a não ser que a pessoa peça. Marmita e pré-treino usam o básico: frango, patinho, carne moída, ovos, arroz, feijão, batata, pão, banana, aveia.`;
 
 // =========================================================
 // GERADOR DE DIETA VALIDADO (usado pelo personal E pelo chat)
@@ -125,6 +127,7 @@ const DICA_BALANCA = "Pese os alimentos já prontos (cozidos ou grelhados): as g
 
 async function gerarDietaValidada(perfil, plano, { observacoes = "", publico = "personal" } = {}) {
   const refeicoes = distribuirRefeicoes(plano, perfil.horarioTreino, expediente(perfil));
+  const alimentos = alimentosDisponiveis(perfil.restricoes, observacoes);
 
   const system = `Você é o motor nutricional do Treino Fit${publico === "personal" ? ", trabalhando para personal trainers" : ""}.
 Monte o plano alimentar diário em JSON (o formato é validado automaticamente).
@@ -135,7 +138,7 @@ ${estrategiaAlimentar(plano)}
 
 ${orientacaoPorGenero(perfil)}
 
-${REGRAS_ALIMENTARES}
+${regrasAlimentares(alimentos)}
 
 FORMATO
 - O dia tem ${refeicoes.length} refeições e TODAS precisam ser preenchidas: ${refeicoes.map((r, i) => `refeicao_${i + 1} = ${r.horario} ${r.nome}`).join(" | ")}.
@@ -159,13 +162,13 @@ ${observacoes ? `<observacoes>\n${String(observacoes).slice(0, 1500)}\n</observa
 
   // A IA escolhe os alimentos; as gramas são acertadas em código antes de conferir
   const montar = (d) => prepararDieta(
-    ajustarPorcoes(incluirAzeiteDoPreparo(lerDietaDaIA(d, refeicoes), refeicoes, perfil.restricoes), refeicoes), refeicoes);
+    ajustarPorcoes(incluirAzeiteDoPreparo(lerDietaDaIA(d, refeicoes), refeicoes, perfil.restricoes), refeicoes, `${perfil.restricoes}\n${observacoes}`), refeicoes);
 
   const conferir = (d) => [...validarDieta(d, plano, refeicoes), ...validarNutrientesPorGenero(d, perfil)];
 
   const { resultado } = await gerarJsonValidado({
     nome: "plano_alimentar",
-    schema: criarSchemaDieta(refeicoes),
+    schema: criarSchemaDieta(refeicoes, alimentos),
     messages: [{ role: "system", content: system }, { role: "user", content: user }],
     validar: (d) => conferir(montar(d)),
     temperature: 0.4,
@@ -301,7 +304,7 @@ ${estrategiaAlimentar(plano)}
 
 ${orientacaoPorGenero(perfil)}
 
-${REGRAS_ALIMENTARES}
+${regrasAlimentares(alimentosDisponiveis(perfil.restricoes, ultima))}
 
 SEGURANÇA (obrigatório)
 - Se a pessoa disser que está grávida ou amamentando, tem diabetes com uso de insulina, doença renal, hepática ou cardíaca, transtorno alimentar, ou se for menor de 18 anos: não prescreva déficit calórico, dê só orientações gerais e recomende acompanhamento com nutricionista/médico. Nesses casos NÃO chame a ferramenta de cardápio.
