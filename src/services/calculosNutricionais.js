@@ -20,6 +20,18 @@ export const CONFIG = {
   superavitKcal: 300,       // hipertrofia com IMC normal (bulking limpo)
   imcRecomposicao: 25,      // hipertrofia com IMC >= 25 vira recomposição corporal
   carboMinimoG: 50,
+  // Piso de calorias no emagrecimento (diretriz AHA/ACC/TOS: 1200-1500 mulher, 1500-1800 homem)
+  pisoKcal: { Feminino: 1200, Masculino: 1500 },
+  // Gasto diário no emagrecimento: base do dia + um pouco por treino da semana.
+  // 1h de musculação gasta ~17% da TMB; dividido por 7 dias dá ~0,025 por treino.
+  // É conservador de propósito: superestimar o gasto anula o déficit.
+  fatorBaseEmagrecimento: 1.30,
+  fatorPorTreino: 0.025,
+  // O que a pessoa faz no resto do dia soma ao fator (não informado = sentado)
+  rotinaExtra: { sentado: 0, em_pe: 0.10, pesado: 0.25 },
+  toleranciaRefeicao: 0.07,    // cada opção: ±7% da meta da refeição...
+  toleranciaRefeicaoKcal: 35,  // ...ou ±35 kcal nos lanches pequenos (ovo, fruta e pão são inteiros)
+  toleranciaDia: 0.05,         // soma do dia: ±5%
 };
 
 const numero = (v) => {
@@ -76,11 +88,13 @@ export function normalizarPerfil(d = {}) {
   let percentualGordura = numero(d.percentualGordura ?? d.medidas?.percentualGordura);
   if (!(percentualGordura >= 3 && percentualGordura <= 60)) percentualGordura = null;
 
+  const rotinaDia = Object.hasOwn(CONFIG.rotinaExtra, d.rotinaDia) ? d.rotinaDia : "";
+
   const meta = texto(d.meta ?? d.objetivo, "Emagrecimento", 80);
 
   return {
     nome: texto(d.nome, "Guerreiro(a)", 60),
-    peso, altura, idade, genero, diasTreino, percentualGordura,
+    peso, altura, idade, genero, diasTreino, percentualGordura, rotinaDia,
     meta,                                   // texto original ("Hipertrofia", "Definição"...)
     objetivo: classificarObjetivo(meta),    // emagrecimento | hipertrofia | manutencao
     nivel: texto(d.nivel, "Intermediário", 40),
@@ -99,6 +113,27 @@ export function normalizarPerfil(d = {}) {
 // =========================================================
 // 2) PLANO ENERGÉTICO
 // =========================================================
+// Confere se o % de gordura faz sentido para o corpo da pessoa. Um valor baixo demais
+// (ex.: avaliação com só 1 ou 2 dobras preenchidas) aumenta a TMB e a dieta passa do ponto.
+function gorduraConfiavel(p, imc) {
+  const bf = p.percentualGordura;
+  if (!bf) return false;
+  const mulher = p.genero === "Feminino";
+  if (bf < (mulher ? 10 : 4)) return false;
+  const esperadoPeloImc = 1.2 * imc + 0.23 * p.idade - (mulher ? 0 : 10.8) - 5.4; // Deurenberg
+  return esperadoPeloImc - bf <= 18;
+}
+
+function fatorDeAtividade(p, objetivo) {
+  const extra = CONFIG.rotinaExtra[p.rotinaDia] || 0;
+  if (objetivo === "emagrecimento") return CONFIG.fatorBaseEmagrecimento + p.diasTreino * CONFIG.fatorPorTreino + extra;
+  let fator = 1.2;
+  if (p.diasTreino >= 1 && p.diasTreino <= 3) fator = 1.375;
+  else if (p.diasTreino >= 4 && p.diasTreino <= 5) fator = 1.55;
+  else if (p.diasTreino >= 6) fator = 1.725;
+  return fator + extra;
+}
+
 export function calcularPlanoEnergetico(p) {
   const alertas = [];
   const imc = p.peso / (p.altura * p.altura);
@@ -106,7 +141,11 @@ export function calcularPlanoEnergetico(p) {
 
   // TMB: Katch-McArdle quando tem %BF (mais precisa), senão Mifflin-St Jeor
   let tmb, formula, massaMagra = null;
-  if (p.percentualGordura) {
+  const usarGordura = gorduraConfiavel(p, imc);
+  if (p.percentualGordura && !usarGordura) {
+    alertas.push(`Percentual de gordura de ${p.percentualGordura}% não combina com o peso e a altura. Não usei esse valor no cálculo: refaça a avaliação com as 7 dobras.`);
+  }
+  if (usarGordura) {
     massaMagra = p.peso * (1 - p.percentualGordura / 100);
     tmb = 370 + 21.6 * massaMagra;
     formula = `Katch-McArdle (BF ${p.percentualGordura}%)`;
@@ -115,26 +154,27 @@ export function calcularPlanoEnergetico(p) {
     formula = "Mifflin-St Jeor";
   }
 
-  let fator = 1.2;
-  if (p.diasTreino >= 1 && p.diasTreino <= 3) fator = 1.375;
-  else if (p.diasTreino >= 4 && p.diasTreino <= 5) fator = 1.55;
-  else if (p.diasTreino >= 6) fator = 1.725;
-  const get = tmb * fator;
-
   let objetivo = p.objetivo;
   if (objetivo === "emagrecimento" && imc < 18.5) {
     objetivo = "manutencao";
     alertas.push(`IMC ${imc.toFixed(1)} (abaixo do peso): não apliquei déficit calórico. Recomende avaliação com nutricionista.`);
   }
+  if (p.idade < 18 && objetivo === "emagrecimento") objetivo = "manutencao";
+
+  const fator = Number(fatorDeAtividade(p, objetivo).toFixed(3));
+  const get = tmb * fator;
 
   let calorias, estrategia;
   if (objetivo === "emagrecimento") {
     const deficit = Math.min(Math.max(get * CONFIG.deficitPercentual, CONFIG.deficitMinKcal), CONFIG.deficitMaxKcal);
     calorias = get - deficit;
     estrategia = `Déficit de ${arred(deficit, 10)} kcal`;
-    if (calorias < tmb) {
-      calorias = tmb + 100; // trava de segurança: nunca abaixo da TMB
-      estrategia += " (limitado pela TMB)";
+    // Trava de segurança: nunca abaixo da TMB nem do piso, e nunca acima do gasto
+    const piso = Math.min(Math.max(tmb, CONFIG.pisoKcal[p.genero]), get);
+    if (calorias < piso) {
+      calorias = piso;
+      estrategia = `Déficit de ${arred(get - piso, 10)} kcal (limitado pelo mínimo seguro)`;
+      alertas.push(`O déficit ficou menor (${arred(get - piso, 10)} kcal) para não passar do mínimo seguro de ${arred(piso, 10)} kcal por dia. A perda de peso tende a ser mais lenta: aumentar passos e cardio ajuda mais do que cortar comida.`);
     }
   } else if (objetivo === "hipertrofia" && imc >= CONFIG.imcRecomposicao) {
     calorias = Math.max(get * 0.9, tmb + 100);
@@ -181,6 +221,7 @@ export function calcularPlanoEnergetico(p) {
     tmb: Math.round(tmb),
     get: Math.round(get),
     fatorAtividade: fator,
+    rotinaDia: p.rotinaDia || "",
     formula,
     massaMagra: massaMagra ? Number(massaMagra.toFixed(1)) : null,
     objetivoAplicado: objetivo,
@@ -597,6 +638,19 @@ export function calcularOpcao(opcao) {
   };
 }
 
+// "extrasSemCaloria" é texto livre: se a IA escrever "salada com azeite" ou "café com leite"
+// ali, essas calorias ficariam fora da conta. Aqui o que tem caloria sai do texto.
+const TEM_CALORIA = /azeite|oleo|\bmel\b|acucar|manteiga|margarina|granola|castanha|amendoim|leite|queijo|parmesao|requeijao|iogurte|molho|farofa|maionese|suco|refrigerante|\bpao\b|torrada|croutons|abacate|banana|creme/;
+export function limparExtras(textoExtras) {
+  return String(textoExtras || "").split(/\s*\+\s*/).map((parte) => {
+    const t = semAcento(parte).toLowerCase().replace(/sem (acucar|leite|oleo|azeite|molho|mel)/g, "");
+    if (!TEM_CALORIA.test(t)) return parte.trim();
+    if (/salada|folha/.test(t)) return "salada de folhas à vontade";
+    if (/cafe/.test(t)) return "café preto sem açúcar";
+    return "";
+  }).filter(Boolean).join(" + ");
+}
+
 // Converte a resposta da IA (alimentos + gramas) na dieta com números calculados.
 // Se receber a agenda, os horários e nomes vêm dela (a IA não decide).
 export function prepararDieta(dietaIA, agenda = null) {
@@ -612,7 +666,7 @@ export function prepararDieta(dietaIA, agenda = null) {
           // salada de folhas só faz sentido em almoço e jantar
           const extras = principal ? o.extrasSemCaloria
             : String(o.extrasSemCaloria || "").split(/\s*\+\s*|,\s*/).filter((x) => x && !/salada|folha/i.test(x)).join(" + ");
-          return calcularOpcao({ ...o, itens: o.itens.map(unidadeInteira), extrasSemCaloria: extras });
+          return calcularOpcao({ ...o, itens: o.itens.map(unidadeInteira), extrasSemCaloria: limparExtras(extras) });
         }),
       };
     }),
@@ -620,28 +674,83 @@ export function prepararDieta(dietaIA, agenda = null) {
   };
 }
 
-// Última garantia: se, depois das tentativas, alguma opção ainda ficou longe da
-// meta, o código ajusta as GRAMAS proporcionalmente (respeitando o máximo de cada alimento).
-export function ajustarPorcoes(dietaIA, metas) {
-  for (const [i, r] of (dietaIA?.refeicoes || []).entries()) {
-    const alvo = metas[i]?.kcal;
-    if (!alvo) continue;
-    for (const o of r.opcoes || []) {
-      if (!o.itens) continue;
-      const atual = calcularOpcao(o).kcal;
-      if (!atual || Math.abs(atual - alvo) / alvo <= 0.10) continue;
-      const fator = alvo / atual;
-      o.itens = o.itens.map((it) => {
-        const a = ALIMENTOS[it.alimento];
-        let g = it.gramas * fator;
-        // ovo, pão, fruta, pote de iogurte: sempre unidade inteira
-        if (a?.un && a.un >= 30) g = Math.max(a.un, Math.round(g / a.un) * a.un);
-        else g = Math.round(g / 5) * 5;
-        return { ...it, gramas: Math.max(5, Math.min(Math.round(g), a?.max || 400)) };
-      });
+// Acerta as GRAMAS de cada opção para bater com a meta da refeição. A IA escolhe os
+// alimentos; quem fecha a conta é o código. Vale para as 3 opções: o aluno pode comer
+// qualquer uma e continua dentro da meta do dia. Não altera a dieta recebida.
+const toleranciaKcal = (meta) => Math.max(meta.kcal * CONFIG.toleranciaRefeicao, CONFIG.toleranciaRefeicaoKcal);
+const maximoDe = (a) => (a.un ? Math.max(1, Math.floor((a.max || 400) / a.un)) * a.un : a.max || 400);
+
+function acertarGramas(itens, meta) {
+  const validos = (itens || []).filter((it) => ALIMENTOS[it.alimento] && it.gramas > 0);
+  if (!validos.length) return validos;
+  const limitar = (a, g) => {
+    const passo = a.un || 5;
+    return Math.min(Math.max(passo, Math.round(g / passo) * passo), maximoDe(a));
+  };
+  // Primeiro escala tudo na mesma proporção; depois faz o ajuste fino de 5g ou 1 unidade
+  const kcalDaIA = validos.reduce((t, it) => t + (ALIMENTOS[it.alimento].kcal * it.gramas) / 100, 0);
+  const escala = meta.kcal / kcalDaIA;
+  const itensBase = validos.map((it) => ({ a: ALIMENTOS[it.alimento], original: it.gramas * escala }));
+  const somar = (gramas, campo) => gramas.reduce((t, g, i) => t + (itensBase[i].a[campo] * g) / 100, 0);
+  // Peso maior = mais importante: calorias, depois proteína, depois manter a proporção que a IA montou
+  const custo = (gramas) => {
+    const desvio = Math.abs(somar(gramas, "kcal") - meta.kcal);
+    const fora = desvio > toleranciaKcal(meta) ? 5 : 0;
+    const kcal = desvio / meta.kcal;
+    const falta = meta.proteinas ? Math.max(0, meta.proteinas - somar(gramas, "p")) / meta.proteinas : 0;
+    const mudanca = gramas.reduce((t, g, i) => t + Math.abs(Math.log(g / itensBase[i].original)), 0) / gramas.length;
+    return fora + kcal * 20 + falta * 5 + mudanca * 0.3;
+  };
+
+  let atual = itensBase.map(({ a, original }) => limitar(a, original));
+  let melhor = custo(atual);
+  for (let volta = 0; volta < 300; volta++) {
+    let proximo = null;
+    const testar = (gramas) => {
+      const c = custo(gramas);
+      if (c < melhor - 1e-9) { melhor = c; proximo = gramas; }
+    };
+    const mover = (gramas, i, sentido) => {
+      const { a } = itensBase[i];
+      const g = limitar(a, gramas[i] + sentido * (a.un || 5));
+      return g === gramas[i] ? null : gramas.map((x, k) => (k === i ? g : x));
+    };
+    for (let i = 0; i < atual.length; i++) {
+      for (const sentido of [1, -1]) {
+        const um = mover(atual, i, sentido);
+        if (!um) continue;
+        testar(um);
+        // troca: tira de um alimento e põe em outro (ex.: menos arroz, mais frango)
+        for (let k = 0; k < atual.length; k++) {
+          const dois = k !== i && mover(um, k, -sentido);
+          if (dois) testar(dois);
+        }
+      }
     }
+    if (!proximo) break;
+    atual = proximo;
   }
-  return dietaIA;
+  return validos.map((it, i) => ({ ...it, gramas: atual[i] }));
+}
+
+export function ajustarPorcoes(dietaIA, metas) {
+  return {
+    ...dietaIA,
+    refeicoes: (dietaIA?.refeicoes || []).map((r, i) => ({
+      ...r,
+      opcoes: (r.opcoes || []).map((o) => (o.itens && metas[i]?.kcal ? { ...o, itens: acertarGramas(o.itens, metas[i]) } : o)),
+    })),
+  };
+}
+
+// Soma do dia para quem segue sempre a opção 1, sempre a 2 ou sempre a 3
+export function totaisPorOpcao(dieta) {
+  const refeicoes = dieta?.refeicoes || [];
+  const soma = (j, campo) => refeicoes.reduce((t, r) => t + (r.opcoes?.[j]?.[campo] || 0), 0);
+  return [0, 1, 2].map((j) => ({
+    opcao: j + 1, kcal: soma(j, "kcal"), proteinas: soma(j, "proteinas"),
+    carboidratos: soma(j, "carboidratos"), gorduras: soma(j, "gorduras"),
+  }));
 }
 
 // Compatibilidade com a versão anterior (opções que já vêm com kcal/macros)
@@ -708,9 +817,9 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
       if (o.itens && !o.itens.length) erros.push(`${r.nome}, opção ${j + 1}: está vazia. Monte a refeição completa.`);
       const estranha = combinacaoEstranha(r.nome, o);
       if (estranha) erros.push(`${r.nome}, opção ${j + 1}: ${estranha}`);
-      const desvio = Math.abs(o.kcal - meta.kcal) / meta.kcal;
-      if (desvio > 0.15) {
-        erros.push(`${r.nome}, opção ${j + 1}: dá ${o.kcal} kcal pela tabela, mas o alvo é ${meta.kcal} kcal (±15%). ${o.kcal < meta.kcal ? "AUMENTE as gramas ou acrescente alimentos" : "DIMINUA as gramas"}.`);
+      const tolerancia = toleranciaKcal(meta);
+      if (Math.abs(o.kcal - meta.kcal) > tolerancia) {
+        erros.push(`${r.nome}, opção ${j + 1}: dá ${o.kcal} kcal pela tabela, mas o alvo é ${meta.kcal} kcal (±${Math.round(tolerancia)} kcal). ${o.kcal < meta.kcal ? "AUMENTE as gramas ou acrescente alimentos" : "DIMINUA as gramas"}.`);
       }
     });
   });
@@ -731,14 +840,14 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
     }
   }
 
-  const soma = (campo) => refeicoes.reduce((t, r) => t + (r.opcoes?.[0]?.[campo] || 0), 0);
-  const kcalTotal = soma("kcal");
-  const protTotal = soma("proteinas");
-  if (Math.abs(kcalTotal - plano.calorias) / plano.calorias > 0.10) {
-    erros.push(`Somando as opções 1, o dia dá ${kcalTotal} kcal; o alvo é ${plano.calorias} kcal (±10%).`);
-  }
-  if (protTotal < plano.proteinas * 0.85) {
-    erros.push(`Somando as opções 1, a proteína dá ${protTotal}g; o alvo é ${plano.proteinas}g. Aumente as fontes proteicas.`);
+  // O dia tem que fechar nas 3 opções, não só na primeira
+  for (const t of totaisPorOpcao(dieta)) {
+    if (Math.abs(t.kcal - plano.calorias) / plano.calorias > CONFIG.toleranciaDia) {
+      erros.push(`Somando as opções ${t.opcao}, o dia dá ${t.kcal} kcal; o alvo é ${plano.calorias} kcal (±${CONFIG.toleranciaDia * 100}%).`);
+    }
+    if (t.proteinas < plano.proteinas * 0.85) {
+      erros.push(`Somando as opções ${t.opcao}, a proteína dá ${t.proteinas}g; o alvo é ${plano.proteinas}g. Aumente as fontes proteicas.`);
+    }
   }
   return erros;
 }

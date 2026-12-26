@@ -18,6 +18,7 @@ export const montarPerfil = (perfilExtraido = {}, user = {}) => ({
   horarioTreino: perfilExtraido.horarioTreino || user.horarioTreino || "",
   trabalhoInicio: perfilExtraido.trabalhoInicio || user.trabalhoInicio || "",
   trabalhoFim: perfilExtraido.trabalhoFim || user.trabalhoFim || "",
+  rotinaDia: perfilExtraido.rotinaDia || user.rotinaDia || "",
   restricoes: perfilExtraido.restricoes || user.restricoes || "Nenhuma",
   lesoes: perfilExtraido.lesoes || user.lesoes || "Nenhuma",
 });

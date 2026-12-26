@@ -24,6 +24,7 @@ const usuarioSchema = new mongoose.Schema({
     horarioTreino: { type: String, default: "" }, // ✅ NOVO: "HH:MM" para a IA montar pré/pós-treino
     trabalhoInicio: { type: String, default: "" }, // ✅ NOVO: expediente "HH:MM"
     trabalhoFim: { type: String, default: "" },
+    rotinaDia: { type: String, default: "" }, // "sentado" | "em_pe" | "pesado": ajusta o gasto diário
     restricoes: { type: String, default: "" },
     lesoes: { type: String, default: "" },
 

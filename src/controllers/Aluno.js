@@ -49,6 +49,7 @@ const AlunoSchema = new mongoose.Schema({
   horarioTreino: { type: String, default: '' }, // ✅ NOVO: melhora o posicionamento de pré/pós-treino
   trabalhoInicio: { type: String, default: '' }, // ✅ NOVO: expediente "HH:MM" (refeições em volta do trabalho)
   trabalhoFim: { type: String, default: '' },
+  rotinaDia: { type: String, default: '' }, // "sentado" | "em_pe" | "pesado": ajusta o gasto diário
   restricoes: { type: String, default: '' },
   lesoes: { type: String, default: '' },
 
@@ -61,6 +62,20 @@ const AlunoSchema = new mongoose.Schema({
   // ✅ NOVO: números e alertas que a IA usou (TMB, GET, macros, alertas, avisos)
   // Mostre isso no painel do personal para ele revisar antes de enviar.
   resumoIA: { type: mongoose.Schema.Types.Mixed, default: null },
+
+  // Plano gerado pela IA esperando o personal aprovar.
+  // select: false -> nunca sai nas respostas que o aluno recebe
+  planoRascunho: { type: mongoose.Schema.Types.Mixed, default: null, select: false },
+
+  // Histórico de avaliações: peso, medidas (com % de gordura) e as 7 dobras em mm
+  avaliacoes: [{
+    _id: false,
+    data: { type: Date, default: Date.now },
+    peso: Number,
+    objetivo: String,
+    medidas: { type: mongoose.Schema.Types.Mixed, default: {} },
+    dobras: { type: mongoose.Schema.Types.Mixed }
+  }],
 
   lembreteAgua: {
     ativo: { type: Boolean, default: false },
