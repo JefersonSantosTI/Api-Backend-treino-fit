@@ -3,6 +3,10 @@ import { diaSP, extrairMlDaMeta, assinaturasDoAluno, servicoDoPush, enviarPushPa
 import Aluno from '../controllers/Aluno.js';
 import Personal, { licencaAtiva } from '../controllers/Personal.js';
 import obterRespostaReceitas from '../services/openai.service.js';
+import {
+  guardarRascunho, publicarRascunho, descartarRascunho, alunoParaPainelAntigo,
+  registrarAvaliacao, fotoDaAvaliacao, lerDobras,
+} from '../services/rascunhoPlano.service.js';
 
 const LIMITE_ALUNOS_TESTE = Number(process.env.LIMITE_ALUNOS_TESTE || 2);
 
@@ -63,7 +67,8 @@ const medidasEmTexto = (medidas) => {
   return `${bf}${partes.length ? `Perímetros: ${partes.join(', ')}.` : ''}`.trim();
 };
 
-// Gera o plano IA e aplica no documento do aluno (sem salvar)
+// Gera o plano IA e guarda como RASCUNHO no documento do aluno (sem salvar).
+// O aluno só vê depois que o personal aprovar.
 const aplicarPlanoIA = async (aluno, observacoes = '') => {
   const dadosIA = {
     nome: aluno.nome, peso: aluno.peso, altura: aluno.altura, idade: aluno.idade,
@@ -79,11 +84,7 @@ const aplicarPlanoIA = async (aluno, observacoes = '') => {
 
   const plano = await obterRespostaReceitas(mensagens, dadosIA, 'personal_ia');
 
-  if (plano.treinoSemanal?.length) aluno.treinoSemanal = plano.treinoSemanal;
-  if (plano.dieta?.length) aluno.dietaPrescrita = plano.dieta;
-  if (plano.agua) aluno.metaAgua = plano.agua;
-  aluno.resumoIA = plano.resumoTecnico || null;
-  aluno.statusTreino = 'Rascunho IA';
+  guardarRascunho(aluno, plano);
   return plano;
 };
 
@@ -119,8 +120,9 @@ export const obterAlunosAssessoria = async (req, res) => {
     if (!personalId) return res.status(400).json({ message: 'Acesso negado. ID do Personal ausente.' });
 
     // pushSubscription não precisa ir para o navegador do personal
-    const alunos = await Aluno.find({ personalId }).select('-lembreteAgua.pushSubscription').sort({ updatedAt: -1 });
-    res.status(200).json(alunos);
+    const alunos = await Aluno.find({ personalId }).select('-lembreteAgua.pushSubscription +planoRascunho').sort({ updatedAt: -1 });
+    const lista = alunos.map((a) => a.toObject());
+    res.status(200).json(req.query.rascunho === '1' ? lista : lista.map(alunoParaPainelAntigo));
   } catch (error) {
     res.status(500).json({ message: 'Erro.', erro: error.message });
   }
@@ -153,15 +155,39 @@ export const prescreverTreino = async (req, res) => {
   try {
     const { id } = req.params;
     const { treinoSemanal, dietaPrescrita, metaAgua } = req.body;
+    // Se havia rascunho da IA, o que o personal está enviando é ele (revisado): os números vão junto
+    const comRascunho = await Aluno.findById(id).select('+planoRascunho').lean();
+    const resumoDoRascunho = comRascunho?.planoRascunho ? { resumoIA: comRascunho.planoRascunho.resumoIA || null } : {};
     const alunoAtualizado = await Aluno.findByIdAndUpdate(
       id,
-      { treinoSemanal, dietaPrescrita, metaAgua, statusTreino: 'Enviado' },
+      { treinoSemanal, dietaPrescrita, metaAgua, statusTreino: 'Enviado', planoRascunho: null, ...resumoDoRascunho },
       { returnDocument: 'after', runValidators: true }
     );
     if (!alunoAtualizado) return res.status(404).json({ mensagem: 'Não encontrado.' });
     res.status(200).json(alunoAtualizado);
   } catch (error) { res.status(500).json({ erro: error.message }); }
 };
+
+// =========================================================
+// FILA DE REVISÃO: aprovar publica o rascunho da IA; rejeitar descarta e mantém o plano atual
+// body.geradoEm (opcional) = rascunho que o personal viu; se já houver outro mais novo, avisa
+// =========================================================
+const decidirRascunho = (acao) => async (req, res) => {
+  try {
+    const aluno = await Aluno.findById(req.params.id).select('+planoRascunho');
+    if (!aluno) return res.status(404).json({ mensagem: 'Aluno não encontrado.' });
+    if (aluno.statusTreino !== 'Rascunho IA') return res.status(409).json({ mensagem: 'Este plano já foi revisado. Atualize a lista.' });
+    const { geradoEm } = req.body || {};
+    if (geradoEm && geradoEm !== aluno.planoRascunho?.geradoEm) {
+      return res.status(409).json({ mensagem: 'A IA gerou um plano mais novo para este aluno. Atualize a lista e revise de novo.' });
+    }
+    acao(aluno);
+    await aluno.save();
+    res.status(200).json(aluno);
+  } catch (error) { res.status(500).json({ erro: error.message }); }
+};
+export const aprovarPlanoIA = decidirRascunho(publicarRascunho);
+export const rejeitarPlanoIA = decidirRascunho(descartarRascunho);
 
 export const registrarCheckin = async (req, res) => {
   try {
@@ -219,12 +245,15 @@ export const matricularViaLinkIA = async (req, res) => {
       statusTreino: 'Pendente', statusConta: 'Ativo', checkins: [],
       genero, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, rotinaDia, restricoes, lesoes, peso, altura, idade
     });
+    registrarAvaliacao(novoAluno);
     await novoAluno.save();
 
     try {
       await aplicarPlanoIA(novoAluno);
       await novoAluno.save();
-      return res.status(201).json({ mensagem: "Concluído!", aluno: novoAluno });
+      // Quem recebe esta resposta é o aluno: o rascunho fica só com o personal
+      const { planoRascunho, ...alunoSemRascunho } = novoAluno.toObject();
+      return res.status(201).json({ mensagem: "Concluído!", aluno: alunoSemRascunho, emRevisao: Boolean(planoRascunho) });
     } catch (erroIA) {
       console.error("⚠️ Matrícula salva, mas a IA falhou:", erroIA.message);
       return res.status(201).json({
@@ -243,6 +272,8 @@ export const atualizarBiometria = async (req, res) => {
 
     const aluno = await Aluno.findById(id);
     if (!aluno) return res.status(404).json({ mensagem: "Aluno não encontrado no banco de dados." });
+
+    const antes = fotoDaAvaliacao(aluno, aluno.resumoIA?.geradoEm || aluno.createdAt || new Date());
 
     aluno.peso = novosDados.peso !== undefined ? novosDados.peso : aluno.peso;
     aluno.altura = novosDados.altura !== undefined ? novosDados.altura : aluno.altura;
@@ -263,6 +294,7 @@ export const atualizarBiometria = async (req, res) => {
       aluno.medidas = novosDados.medidas;
       aluno.markModified('medidas'); // Mixed precisa disso para salvar alterações internas
     }
+    registrarAvaliacao(aluno, antes, lerDobras(novosDados.dobras));
 
     await aluno.save();
     res.status(200).json(aluno);
@@ -276,17 +308,19 @@ export const atualizarBiometria = async (req, res) => {
 export const gerarPlanoIAPersonal = async (req, res) => {
   try {
     const { id } = req.params;
-    const aluno = await Aluno.findById(id);
+    const aluno = await Aluno.findById(id).select('+planoRascunho');
     if (!aluno) return res.status(404).json({ mensagem: "Aluno não encontrado." });
 
     await aplicarPlanoIA(aluno, String(req.body?.observacoes || '').slice(0, 1000));
     await aluno.save();
 
+    const rascunho = aluno.planoRascunho;
     res.status(200).json({
-      treinoSemanal: aluno.treinoSemanal,
-      dietaPrescrita: aluno.dietaPrescrita,
-      metaAgua: aluno.metaAgua,
-      resumoIA: aluno.resumoIA
+      treinoSemanal: rascunho.treinoSemanal,
+      dietaPrescrita: rascunho.dietaPrescrita,
+      metaAgua: rascunho.metaAgua,
+      resumoIA: rascunho.resumoIA,
+      planoRascunho: rascunho
     });
   } catch (error) {
     console.error("Erro Crítico no Botão Mágico IA:", error);

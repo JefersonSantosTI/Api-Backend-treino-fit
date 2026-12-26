@@ -63,6 +63,20 @@ const AlunoSchema = new mongoose.Schema({
   // Mostre isso no painel do personal para ele revisar antes de enviar.
   resumoIA: { type: mongoose.Schema.Types.Mixed, default: null },
 
+  // Plano gerado pela IA esperando o personal aprovar.
+  // select: false -> nunca sai nas respostas que o aluno recebe
+  planoRascunho: { type: mongoose.Schema.Types.Mixed, default: null, select: false },
+
+  // Histórico de avaliações: peso, medidas (com % de gordura) e as 7 dobras em mm
+  avaliacoes: [{
+    _id: false,
+    data: { type: Date, default: Date.now },
+    peso: Number,
+    objetivo: String,
+    medidas: { type: mongoose.Schema.Types.Mixed, default: {} },
+    dobras: { type: mongoose.Schema.Types.Mixed }
+  }],
+
   lembreteAgua: {
     ativo: { type: Boolean, default: false },
     horaInicio: { type: Number, default: 8, min: 0, max: 23 },

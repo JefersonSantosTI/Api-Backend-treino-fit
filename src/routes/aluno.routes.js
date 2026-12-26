@@ -4,6 +4,8 @@ import {
   obterAlunosAssessoria,
   loginAluno,
   prescreverTreino,
+  aprovarPlanoIA,
+  rejeitarPlanoIA,
   registrarCheckin,
   atualizarStatusConta,
   deletarAluno,
@@ -44,6 +46,9 @@ router.post('/aluno/progressao-carga', salvarProgressaoCarga);
 // MÓDULO PERSONAL
 router.get('/personal/alunos', obterAlunosAssessoria);
 router.post('/aluno/:id/prescrever', prescreverTreino);
+// Fila de revisão dos planos da IA
+router.post('/aluno/:id/aprovar-plano', aprovarPlanoIA);
+router.post('/aluno/:id/rejeitar-plano', rejeitarPlanoIA);
 router.put('/aluno/:id/status', atualizarStatusConta);
 router.delete('/aluno/:id', deletarAluno);
 
