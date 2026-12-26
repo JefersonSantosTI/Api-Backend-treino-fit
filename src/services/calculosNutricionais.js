@@ -87,6 +87,8 @@ export function normalizarPerfil(d = {}) {
     restricoes: texto(d.restricoes, "Nenhuma"),
     lesoes: texto(d.lesoes, "Nenhuma"),
     horarioTreino: texto(d.horarioTreino, "", 40),
+    trabalhoInicio: texto(d.trabalhoInicio, "", 5), // "HH:MM"
+    trabalhoFim: texto(d.trabalhoFim, "", 5),
     focoEspecifico: texto(d.focoEspecifico, "", 120),
     localTreino: texto(d.localTreino, "Academia completa", 60),
     tempoTreino: texto(d.tempoTreino, "60 minutos", 40),
@@ -192,17 +194,19 @@ export function calcularPlanoEnergetico(p) {
 }
 
 // =========================================================
-// 3) METAS POR REFEIÇÃO (a IA recebe o alvo de cada horário pronto)
-// =========================================================
-// =========================================================
 // 3) AGENDA DO DIA (horários, nomes, pré e pós-treino) — feita em CÓDIGO
-// A IA não decide mais horários: ela só escolhe os alimentos.
+// A IA não decide horários: ela só escolhe os alimentos.
+// Leva em conta o horário do TREINO e o do TRABALHO do aluno.
 // =========================================================
 const paraMin = (hhmm) => {
   const m = String(hhmm || "").match(/^(\d{1,2}):?(\d{2})?$/);
   return m ? Number(m[1]) * 60 + Number(m[2] || 0) : null;
 };
-const paraHora = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+const DIA = 24 * 60;
+const paraHora = (min) => {
+  const m = ((min % DIA) + DIA) % DIA;
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+};
 const arred30 = (min) => Math.round(min / 30) * 30;
 
 const ACORDAR = 7 * 60;     // 07:00
@@ -220,67 +224,148 @@ function nomePorHorario(min) {
 }
 const PESO = { "Café da manhã": 0.20, "Lanche da manhã": 0.11, "Almoço": 0.28, "Lanche da tarde": 0.13, "Jantar": 0.24, "Ceia": 0.10 };
 
-export function montarAgenda(qtdDesejada, horarioTreino) {
-  const T = paraMin(horarioTreino);
-  const refeicoes = []; // { min, papel }
+// Transforma o expediente em horários-base do dia (café, almoço, jantar).
+// Quem trabalha de madrugada tem o dia "deslocado": o relógio da agenda começa
+// na hora em que a pessoa acorda (07:00 na agenda = hora real de acordar).
+function rotinaDoDia(T, trabalho = {}) {
+  const base = { cafe: ACORDAR, almoco: ALMOCO, jantar: JANTAR, ultima: ULTIMA, desloca: 0, noturno: false, expediente: null };
+  const ini = paraMin(trabalho.inicio), fim = paraMin(trabalho.fim);
+  if (ini === null || fim === null || ini >= DIA || fim >= DIA) return base;
+  const duracao = (fim - ini + DIA) % DIA;
+  if (duracao === 0 || duracao > 16 * 60) return base; // dado sem sentido: ignora
+
+  if (fim < ini || ini < 3 * 60) {
+    // Madrugada: chega em casa ~1h depois e dorme ~7h30. Se treina logo ao sair, dorme depois do treino.
+    const treinaAoSair = T !== null && (T - fim + DIA) % DIA <= 180;
+    const acordar = arred30(treinaAoSair ? fim + ((T - fim + DIA) % DIA) + 510 : fim + 510);
+    base.noturno = true;
+    base.desloca = acordar - ACORDAR;
+    base.ultima = 23 * 60 + 30;
+  } else if (ini < 8 * 60) {
+    base.cafe = Math.max(2 * 60, Math.floor((ini - 60) / 30) * 30); // café ~1h antes de entrar
+  }
+
+  const entra = (((ini - base.desloca) % DIA) + DIA) % DIA;
+  const sai = entra + duracao;
+  base.expediente = { entra, sai };
+  // Almoço antes de entrar (turno da tarde) ou logo depois de sair (turno da manhã)
+  if (entra >= 12 * 60 && entra <= 13 * 60) base.almoco = Math.max(11 * 60 + 30, arred30(entra - 60));
+  else if (sai > 12 * 60 && sai <= 13 * 60 + 30) base.almoco = Math.max(13 * 60, Math.ceil(sai / 30) * 30);
+  // Jantar em casa quando dá tempo; se sair muito tarde, janta no trabalho
+  if (entra < JANTAR && sai > 19 * 60 && sai + 60 <= 21 * 60 + 30) base.jantar = Math.ceil((sai + 60) / 30) * 30;
+  return base;
+}
+
+// Nome que aparece para quem trabalha de madrugada (pela hora real do relógio)
+function nomeNoturno(tipo, minReal) {
+  const h = (((minReal % DIA) + DIA) % DIA) / 60;
+  if (tipo === "Café da manhã") return "Café ao acordar";
+  if (tipo === "Ceia") return "Ceia antes de dormir";
+  if (tipo === "Almoço" || tipo === "Jantar") {
+    if (h < 6 || (tipo === "Jantar" && h >= 23)) return "Jantar da madrugada";
+    if (h < 10.5) return "Jantar antes de dormir";
+    return h < 18 ? "Almoço" : "Jantar";
+  }
+  if (h < 5) return "Lanche da madrugada";
+  if (h < 12) return "Lanche da manhã";
+  return h < 18 ? "Lanche da tarde" : "Lanche da noite";
+}
+
+export function montarAgenda(qtdDesejada, horarioTreino, trabalho = {}) {
+  const treinoReal = paraMin(horarioTreino);
+  const rotina = rotinaDoDia(treinoReal, trabalho);
+  const { cafe, almoco, jantar, ultima, noturno, desloca, expediente } = rotina;
+  const T = treinoReal === null ? null : noturno ? (((treinoReal - desloca) % DIA) + DIA) % DIA : treinoReal;
+  const primeira = Math.min(6 * 60, cafe);
+
+  const refeicoes = []; // { min, papel, tipo? }
   const longeDe = (min, gap) => refeicoes.every((r) => Math.abs(r.min - min) >= gap);
   const noTreino = (min) => T !== null && min > T - 60 && min < T + 45;
 
-  if (T !== null && T >= 5 * 60 && T <= 22 * 60) {
+  if (T !== null && T >= 5 * 60 && T <= ultima) {
     // PRÉ-TREINO: refeição principal 1h30–2h30 antes, ou lanche 1h30 antes
-    let pre = [ALMOCO, JANTAR].find((m) => m >= T - 150 && m <= T - 90) ?? T - 90;
-    if (pre >= 5 * 60 + 30) refeicoes.push({ min: arred30(pre), papel: "pre" });
+    const pre = [almoco, jantar].find((m) => m >= T - 150 && m <= T - 90) ?? T - 90;
+    if (pre >= Math.min(5 * 60 + 30, cafe)) refeicoes.push({ min: arred30(pre), papel: "pre" });
     // PÓS-TREINO: refeição principal até 2h30 depois, senão lanche ~1h depois
-    let pos = [ALMOCO, JANTAR].find((m) => m >= T + 60 && m <= T + 150) ?? T + 60;
-    if (pos <= ULTIMA) refeicoes.push({ min: arred30(pos), papel: "pos" });
+    // (até 1h depois da última refeição normal: quem treina 22h também precisa do pós)
+    const pos = [almoco, jantar].find((m) => m >= T + 60 && m <= T + 150) ?? T + 60;
+    if (pos <= ultima + 60) refeicoes.push({ min: arred30(pos), papel: "pos" });
   }
   // Refeições principais (se não caírem em cima do treino ou de outra refeição)
-  for (const base of [ALMOCO, JANTAR, ACORDAR]) {
-    if (refeicoes.some((r) => Math.abs(r.min - base) < 120)) continue;
+  for (const base of [almoco, jantar, cafe]) {
+    // (com expediente, um lanche à tarde/noite não pode tomar o lugar do almoço ou do jantar)
+    const lancheDepois = (r) => (noturno && r.min > base + 60) || (expediente && base === almoco && r.min >= 14 * 60 + 30);
+    const ocupada = (r) => Math.abs(r.min - base) < 120 && !lancheDepois(r);
+    if (refeicoes.some(ocupada)) continue;
     const opcoes = [base, base - 30, base + 30, base - 60, base + 60];
-    const ok = opcoes.find((m) => !noTreino(m) && longeDe(m, 120) && m >= 6 * 60 && m <= ULTIMA);
-    if (ok !== undefined) refeicoes.push({ min: ok, papel: "" });
+    const ok = opcoes.find((m) => !noTreino(m) && longeDe(m, 120) && m >= primeira && m <= ultima);
+    if (ok !== undefined) refeicoes.push({ min: ok, papel: "", tipo: base === jantar ? "Jantar" : undefined });
   }
   // Completa nos maiores intervalos até chegar na quantidade desejada
   let seguranca = 10;
   while (refeicoes.length < qtdDesejada && seguranca--) {
     const ord = [...refeicoes].sort((a, b) => a.min - b.min);
     let melhor = null;
-    const limites = [{ min: Math.min(ACORDAR, ord[0].min) - 1 }, ...ord, { min: ULTIMA + 150 }];
+    const limites = [{ min: Math.min(cafe, ord[0].min) - 1 }, ...ord, { min: ultima + 150 }];
     for (let i = 0; i < limites.length - 1; i++) {
-      const ini = Math.max(limites[i].min, 6 * 60 - 120), fim = limites[i + 1].min;
+      const ini = Math.max(limites[i].min, primeira - 120), fim = limites[i + 1].min;
       let meio = arred30((ini + fim) / 2);
-      if (meio > ULTIMA) meio = ULTIMA;
+      if (meio > ultima) meio = ultima;
       if (noTreino(meio)) meio = arred30(T + 60);
       const gap = Math.min(meio - limites[i].min, fim - meio);
-      if (meio >= 6 * 60 && meio <= ULTIMA && longeDe(meio, 120) && (!melhor || gap > melhor.gap)) melhor = { min: meio, gap };
+      if (meio >= primeira && meio <= ultima && longeDe(meio, 120) && (!melhor || gap > melhor.gap)) melhor = { min: meio, gap };
     }
     if (!melhor) break;
     refeicoes.push({ min: melhor.min, papel: "" });
   }
   // Se passou da quantidade (dias com pouca caloria), tira lanches sem papel
   while (refeicoes.length > qtdDesejada) {
-    const idx = refeicoes.findIndex((r) => !r.papel && /Lanche|Ceia/.test(nomePorHorario(r.min)));
+    const idx = refeicoes.findIndex((r) => !r.papel && !r.tipo && /Lanche|Ceia/.test(nomePorHorario(r.min)));
     if (idx < 0) break;
     refeicoes.splice(idx, 1);
   }
 
-  return refeicoes
-    .sort((a, b) => a.min - b.min)
-    .map((r, i, lista) => {
-      let base = nomePorHorario(r.min);
-      // Treino bem cedo: o pré vira um lanche leve antes do café (não "dois cafés")
-      if (r.papel === "pre" && nomePorHorario(lista[i + 1]?.min ?? -1) === base) {
-        return { horario: paraHora(r.min), nome: "Lanche leve (Pré-treino)", tipo: "Lanche da manhã", papel: r.papel };
-      }
-      const sufixo = r.papel === "pre" ? " (Pré-treino)" : r.papel === "pos" ? " (Pós-treino)" : "";
-      return { horario: paraHora(r.min), nome: base + sufixo, tipo: base, papel: r.papel };
-    });
+  refeicoes.sort((a, b) => a.min - b.min);
+  // Ninguém fica mais de 6h sem comer: se sobrou um buraco, entra um lanche a mais
+  for (let i = 0; i < refeicoes.length - 1; i++) {
+    const ini = refeicoes[i].min, fim = refeicoes[i + 1].min;
+    if (fim - ini <= 6 * 60) continue;
+    const meio = [0, -30, 30, -60, 60].map((d) => arred30((ini + fim) / 2) + d).find((m) => !noTreino(m) && longeDe(m, 120));
+    if (meio !== undefined) refeicoes.splice(i + 1, 0, { min: meio, papel: "" });
+  }
+  const tipos = refeicoes.map((r) => r.tipo || nomePorHorario(r.min));
+  // Todo dia tem um jantar (quem sai tarde do trabalho janta às 21h, e isso não é "ceia")...
+  if (!tipos.includes("Jantar") && tipos.includes("Ceia")) tipos[tipos.indexOf("Ceia")] = "Jantar";
+  // ...e só um: o que vier antes dele é lanche
+  tipos.forEach((t, i) => { if (t === "Jantar" && i < tipos.lastIndexOf("Jantar")) tipos[i] = "Lanche da tarde"; });
+  // Um almoço só: fica o mais perto do horário-base; o outro é lanche
+  const almocos = tipos.flatMap((t, i) => (t === "Almoço" && !(refeicoes[i].papel === "pre" && tipos[i + 1] === t) ? [i] : []));
+  if (almocos.length > 1) {
+    const certo = almocos.reduce((m, i) => (Math.abs(refeicoes[i].min - almoco) < Math.abs(refeicoes[m].min - almoco) ? i : m));
+    for (const i of almocos) if (i !== certo) tipos[i] = i < certo ? "Lanche da manhã" : "Lanche da tarde";
+  }
+
+  return refeicoes.map((r, i) => {
+    let tipo = tipos[i];
+    const noTrabalho = Boolean(expediente && r.min >= expediente.entra && r.min < expediente.sai);
+    const extra = noTrabalho ? { noTrabalho } : {};
+    const horario = paraHora(r.min + desloca);
+    // Treino bem cedo: o pré vira um lanche leve antes do café (não "dois cafés")
+    if (r.papel === "pre" && tipos[i + 1] === tipo) {
+      return { horario, nome: "Lanche leve (Pré-treino)", tipo: "Lanche da manhã", papel: r.papel, ...extra };
+    }
+    // Quem acorda muito cedo: o segundo "café" do dia é um lanche da manhã
+    if (tipo === "Café da manhã" && i > 0 && tipos[i - 1] === tipo && refeicoes[i - 1].papel !== "pre") tipo = "Lanche da manhã";
+    const sufixo = r.papel === "pre" ? " (Pré-treino)" : r.papel === "pos" ? " (Pós-treino)" : "";
+    const nome = noturno ? nomeNoturno(tipo, r.min + desloca)
+      : tipo === "Lanche da tarde" && r.min >= 18 * 60 ? "Lanche da noite" : tipo;
+    return { horario, nome: nome + sufixo, tipo, papel: r.papel, ...extra };
+  });
 }
 
-export function distribuirRefeicoes(plano, horarioTreino = "") {
+export function distribuirRefeicoes(plano, horarioTreino = "", trabalho = {}) {
   const qtd = plano.calorias >= 2800 ? 6 : plano.calorias < 1700 ? 4 : 5;
-  const agenda = montarAgenda(qtd, horarioTreino);
+  const agenda = montarAgenda(qtd, horarioTreino, trabalho);
   const pesos = agenda.map((r) => PESO[r.tipo] + (r.papel === "pos" ? 0.04 : 0) + (r.papel === "pre" && /Lanche/.test(r.tipo) ? 0.02 : 0));
   const total = pesos.reduce((a, b) => a + b, 0);
   return agenda.map((r, i) => ({
@@ -401,52 +486,73 @@ export const TABELA_ALIMENTOS = (() => {
 // =========================================================
 // 4) SCHEMA E VALIDAÇÃO DA DIETA (Structured Outputs)
 // =========================================================
-export const schemaDieta = {
-  type: "object",
-  additionalProperties: false,
-  required: ["refeicoes", "dicas"],
-  properties: {
-    refeicoes: {
-      type: "array",
-      items: {
+// Cada refeição e cada opção é um CAMPO OBRIGATÓRIO do JSON (refeicao_1, refeicao_2...).
+// Antes era uma lista livre: a IA podia devolver 3 refeições em vez de 5 e o aluno
+// recebia o dia pela metade (sem jantar e ceia). Agora o formato não aceita faltar nenhuma.
+const chaveRefeicao = (i) => `refeicao_${i + 1}`;
+const OPCOES = ["opcao_1", "opcao_2", "opcao_3"];
+
+export function criarSchemaDieta(agenda) {
+  const chaves = agenda.map((_, i) => chaveRefeicao(i));
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: [...chaves, "dicas"],
+    properties: {
+      ...Object.fromEntries(chaves.map((c) => [c, { $ref: "#/$defs/refeicao" }])),
+      dicas: { type: "array", items: { type: "string" } },
+    },
+    $defs: {
+      refeicao: {
         type: "object",
         additionalProperties: false,
-        required: ["horario", "nome", "opcoes"],
+        required: OPCOES,
+        properties: Object.fromEntries(OPCOES.map((o) => [o, { $ref: "#/$defs/opcao" }])),
+      },
+      opcao: {
+        type: "object",
+        additionalProperties: false,
+        required: ["itens", "extrasSemCaloria"],
         properties: {
-          horario: { type: "string", description: "HH:MM" },
-          nome: { type: "string" },
-          opcoes: {
+          itens: {
             type: "array",
             items: {
               type: "object",
               additionalProperties: false,
-              required: ["itens", "extrasSemCaloria"],
+              required: ["alimento", "gramas"],
               properties: {
-                itens: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["alimento", "gramas"],
-                    properties: {
-                      alimento: { type: "string", enum: NOMES_ALIMENTOS },
-                      gramas: { type: "integer" },
-                    },
-                  },
-                },
-                extrasSemCaloria: {
-                  type: "string",
-                  description: "Somente itens sem caloria relevante: 'salada de folhas à vontade', 'café preto sem açúcar', 'chá'. Deixe vazio se não houver.",
-                },
+                alimento: { type: "string", enum: NOMES_ALIMENTOS },
+                gramas: { type: "integer" },
               },
             },
+          },
+          extrasSemCaloria: {
+            type: "string",
+            description: "Somente itens sem caloria relevante: 'salada de folhas à vontade', 'café preto sem açúcar', 'chá'. Deixe vazio se não houver.",
           },
         },
       },
     },
-    dicas: { type: "array", items: { type: "string" } },
-  },
-};
+  };
+}
+
+// Resposta da IA ({ refeicao_1: { opcao_1... } }) -> formato em lista usado no resto do código
+export function lerDietaDaIA(json, agenda) {
+  return {
+    refeicoes: agenda.map((r, i) => ({
+      horario: r.horario,
+      nome: r.nome,
+      opcoes: OPCOES.map((o) => json?.[chaveRefeicao(i)]?.[o]).filter(Boolean),
+    })),
+    dicas: json?.dicas || [],
+  };
+}
+
+// Última conferência: tira opções vazias e devolve as refeições que ficaram sem nenhuma
+export function refeicoesFaltando(dieta, agenda) {
+  for (const r of dieta?.refeicoes || []) r.opcoes = (r.opcoes || []).filter((o) => o.kcal > 0);
+  return agenda.filter((_, i) => !dieta?.refeicoes?.[i]?.opcoes?.length).map((r) => `${r.horario} ${r.nome}`);
+}
 
 const arredQtd = (n) => Math.round(n * 2) / 2; // 0,5 em 0,5
 
@@ -599,6 +705,7 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
       if (/almo|jantar/i.test(r.nome) && o.itens && !o.itens.some((it) => /Arroz|Feijão|Macarrão|Batata|Mandioca|Cuscuz|Grão|Lentilha|Inhame/.test(it.alimento))) {
         erros.push(`${r.nome}, opção ${j + 1}: inclua uma base (arroz e feijão, ou macarrão/batata/mandioca/cuscuz).`);
       }
+      if (o.itens && !o.itens.length) erros.push(`${r.nome}, opção ${j + 1}: está vazia. Monte a refeição completa.`);
       const estranha = combinacaoEstranha(r.nome, o);
       if (estranha) erros.push(`${r.nome}, opção ${j + 1}: ${estranha}`);
       const desvio = Math.abs(o.kcal - meta.kcal) / meta.kcal;
@@ -637,13 +744,13 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
 }
 
 // Converte para o formato que o app/Mongo já usa: { refeicao, opcoes: [String] }
-export function formatarDietaParaApp(dieta) {
-  return (dieta?.refeicoes || []).map((r) => ({
+export function formatarDietaParaApp(dieta, agenda = []) {
+  return (dieta?.refeicoes || []).map((r, i) => ({
     refeicao: `${r.horario} - ${r.nome}`,
     opcoes: (r.opcoes || []).map(
       (o, i) => `Opção ${i + 1}: ${o.descricao} → P: ${o.proteinas}g | C: ${o.carboidratos}g | G: ${o.gorduras}g | ${o.kcal} kcal`
     ),
-    horarioFoco: "",
+    horarioFoco: agenda[i]?.noTrabalho ? "🍱 Leve para o trabalho" : "",
   }));
 }
 

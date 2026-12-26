@@ -17,7 +17,7 @@ export const openai = new OpenAI({
 export async function gerarJsonValidado({ messages, schema, nome, validar, temperature = 0.3, tentativas = 2 }) {
   const conversa = [...messages];
   let resultado = null;
-  let erros = [];
+  let erros = null; // null = nenhuma tentativa concluída ainda
 
   for (let i = 0; i < tentativas; i++) {
     const resposta = await openai.chat.completions.create({
@@ -33,16 +33,21 @@ export async function gerarJsonValidado({ messages, schema, nome, validar, tempe
       throw new Error("Resposta da IA cortada por tamanho. Aumente o limite ou reduza o pedido.");
     }
 
-    resultado = JSON.parse(msg.content);
-    erros = validar ? validar(resultado) : [];
-    if (erros.length === 0) break;
+    const atual = JSON.parse(msg.content);
+    const errosAtuais = validar ? validar(atual) : [];
+    // Guarda a MELHOR tentativa (antes ficava a última, mesmo se tivesse piorado)
+    if (erros === null || errosAtuais.length < erros.length) {
+      resultado = atual;
+      erros = errosAtuais;
+    }
+    if (errosAtuais.length === 0) break;
 
-    console.warn(`⚠️ [IA:${nome}] tentativa ${i + 1} com ${erros.length} problema(s):`, erros.slice(0, 5));
+    console.warn(`⚠️ [IA:${nome}] tentativa ${i + 1} com ${errosAtuais.length} problema(s):`, errosAtuais.slice(0, 5));
     conversa.push(
       { role: "assistant", content: msg.content },
-      { role: "user", content: `Corrija TODOS estes problemas e devolva o JSON completo novamente:\n- ${erros.join("\n- ")}` }
+      { role: "user", content: `Corrija TODOS estes problemas e devolva o JSON completo novamente:\n- ${errosAtuais.join("\n- ")}` }
     );
   }
 
-  return { resultado, avisos: erros };
+  return { resultado, avisos: erros || [] };
 }
