@@ -42,6 +42,25 @@ const usuarioSchema = new mongoose.Schema({
         meta: String
     }],
 
+    // 💧 Lembrete de água (só plano pago). Mesmos campos do Aluno.
+    lembreteAgua: {
+        ativo: { type: Boolean, default: false },
+        horaInicio: { type: Number, default: 8, min: 0, max: 23 },
+        horaFim: { type: Number, default: 22, min: 0, max: 23 },
+        intervaloHoras: { type: Number, default: 2, min: 1, max: 12 },
+        tipoFrequencia: { type: String, enum: ['Diário', 'Mensal', 'Definitivo'], default: 'Definitivo' },
+        // select: false -> as chaves dos aparelhos nunca saem nas respostas da API
+        pushSubscriptions: { type: [mongoose.Schema.Types.Mixed], default: [], select: false },
+        ultimoEnvio: { type: Date, default: null },
+        ativadoEm: { type: Date, default: null },
+        apiBase: { type: String, default: "" }
+    },
+    // Quanto já bebeu HOJE (zera sozinho quando muda o dia, no fuso de São Paulo)
+    aguaHoje: {
+        data: { type: String, default: "" },
+        ml: { type: Number, default: 0 }
+    },
+
     treinoCustomizado: { type: String, default: "" },
     treinoIA: { type: String, default: "" },
     planoEscolhido: String,

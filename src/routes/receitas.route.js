@@ -16,6 +16,13 @@ import {
   aprovarTreinoEDietaDoPersonal
 } from '../controllers/personal.controller.js';
 import { registrarAguaBebida, obterAguaHoje } from '../controllers/aluno.controller.js';
+import {
+  exigirVip,
+  obterAguaUsuario,
+  configurarLembreteUsuario,
+  registrarAguaUsuario,
+  testarLembreteUsuario
+} from '../controllers/aguaUsuario.controller.js';
 import verificarWebhookKiwify from '../middlewares/verificarWebhookKiwify.js';
 
 const router = express.Router();
@@ -29,6 +36,12 @@ router.post('/usuarios/ativar-vip', tornarVip);
 router.post('/usuarios/gerar-treino-ia', gerarTreinoIA);
 router.post('/usuarios/reavaliar', reavaliarUsuario); // ✅ atualiza peso/objetivo e gera treino novo
 router.post('/webhook-aluno', verificarWebhookKiwify, webhookKiwify); // ✅ protegido
+
+// 💧 Água do usuário comum: 🔒 exigirVip barra quem está no plano grátis ou vencido
+router.get('/usuarios/:whatsapp/agua', exigirVip, obterAguaUsuario);
+router.put('/usuarios/:whatsapp/agua', exigirVip, configurarLembreteUsuario);
+router.post('/usuarios/:whatsapp/agua/bebi', exigirVip, registrarAguaUsuario);
+router.post('/usuarios/:whatsapp/agua/teste', exigirVip, testarLembreteUsuario);
 
 // 💧 Contador de água do aluno do personal ("✅ Bebi" no app e na notificação)
 router.get('/aluno/:id/agua/hoje', obterAguaHoje);

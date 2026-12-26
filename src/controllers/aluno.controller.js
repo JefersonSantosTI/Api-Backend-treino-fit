@@ -401,13 +401,13 @@ export const salvarAssinaturaPush = async (req, res) => {
 // O aluno marca no app ou no botão da notificação. O lembrete usa esse
 // número para dividir o que FALTA pelos avisos que ainda restam no dia.
 // =========================================================
-function enderecoDaApi(req) {
+export function enderecoDaApi(req) {
   if (process.env.API_PUBLIC_URL) return process.env.API_PUBLIC_URL.replace(/\/+$/, "");
   const protocolo = String(req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
   return `${protocolo}://${req.get("host")}`;
 }
 
-function resumoAgua(aluno, hoje) {
+export function resumoAgua(aluno, hoje) {
   const meta = extrairMlDaMeta(aluno.metaAgua);
   const ml = aluno.aguaHoje?.data === hoje ? aluno.aguaHoje.ml || 0 : 0;
   return { data: hoje, ml, meta, falta: Math.max(meta - ml, 0), metaBatida: ml >= meta };

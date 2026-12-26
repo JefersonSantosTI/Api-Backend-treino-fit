@@ -1,26 +1,12 @@
 import Usuario from "../controllers/Usuario.js";
 import { responderChatUsuario } from "../services/openai.service.js";
 import gerarDadosTreino from "../services/geradorTreinoIA.js";
-import { normalizarPerfil, calcularPlanoEnergetico } from "../services/calculosNutricionais.js";
+import { normalizarPerfil } from "../services/calculosNutricionais.js";
+import { montarPerfil, planoDoUsuario, vipAtivo } from "../services/perfilUsuario.js";
 
 const MAX_HISTORICO = 40; // mensagens guardadas no banco por usuário
 // Mensagens grátis no chat (o front mostra 5 + a mensagem automática de boas-vindas)
 const LIMITE_CHAT_GRATIS = Number(process.env.LIMITE_CHAT_GRATIS || 6);
-
-// ✅ Os mesmos números que a IA usa (para o painel do app mostrar igual ao chat)
-const planoDoUsuario = (user) => {
-  try {
-    const pl = calcularPlanoEnergetico(normalizarPerfil(montarPerfil({}, user || {})));
-    return {
-      tmb: pl.tmb, get: pl.get, calorias: pl.calorias,
-      proteinas: pl.proteinas, carboidratos: pl.carboidratos, gorduras: pl.gorduras,
-      aguaLitros: pl.aguaLitros, estrategia: pl.estrategia,
-    };
-  } catch { return null; }
-};
-
-// VIP vale só até a data de expiração
-const vipAtivo = (user) => Boolean(user?.pago) && (!user.expiraEm || new Date(user.expiraEm) > new Date());
 
 // Converte o treino salvo (texto JSON) para a lista de dias que o front espera
 const treinoSalvoEmLista = (user) => {
@@ -33,23 +19,6 @@ const treinoSalvoEmLista = (user) => {
 const limparWhats = (v) => String(v || "").replace(/\D/g, "").trim();
 const buscarUsuario = async (whats) =>
   (await Usuario.findOne({ WhatsApp: whats })) || (await Usuario.findOne({ whatsapp: whats }));
-
-// Junta o que veio do quiz (front) com o que já está salvo no banco
-const montarPerfil = (perfilExtraido = {}, user = {}) => ({
-  nome: perfilExtraido.nome || user.nome || "Guerreiro(a)",
-  peso: perfilExtraido.peso || user.peso || user.dadosBiometricos?.peso,
-  altura: perfilExtraido.altura || user.altura || user.dadosBiometricos?.altura,
-  idade: perfilExtraido.idade || user.idade || user.dadosBiometricos?.idade,
-  meta: perfilExtraido.meta || user.meta || user.dadosBiometricos?.meta || "Emagrecimento",
-  genero: perfilExtraido.genero || user.genero || "Masculino",
-  nivel: perfilExtraido.nivel || user.nivel || "Intermediário",
-  diasTreino: perfilExtraido.diasTreino || user.diasTreino || "5",
-  horarioTreino: perfilExtraido.horarioTreino || user.horarioTreino || "",
-  trabalhoInicio: perfilExtraido.trabalhoInicio || user.trabalhoInicio || "",
-  trabalhoFim: perfilExtraido.trabalhoFim || user.trabalhoFim || "",
-  restricoes: perfilExtraido.restricoes || user.restricoes || "Nenhuma",
-  lesoes: perfilExtraido.lesoes || user.lesoes || "Nenhuma",
-});
 
 // --- 1. CHAT DE RECEITAS ---
 export const perguntaReceita = async (req, res) => {
