@@ -140,7 +140,7 @@ export const obterDadosUsuario = async (req, res) => {
       altura: usuario.altura || usuario.dadosBiometricos?.altura || 0,
       idade: usuario.idade || usuario.dadosBiometricos?.idade || 25,
       meta: usuario.meta || usuario.dadosBiometricos?.meta || "Emagrecimento",
-      genero: usuario.genero || "Masculino",
+      genero: usuario.genero || "",
       nivel: usuario.nivel || "Intermediário",
       diasTreino: usuario.diasTreino || "5",
       horarioTreino: usuario.horarioTreino || "",
@@ -220,6 +220,7 @@ export const reavaliarUsuario = async (req, res) => {
 
     const sets = { peso };
     if (OBJETIVOS_VALIDOS.includes(req.body.meta)) sets.meta = req.body.meta;
+    if (["Masculino", "Feminino"].includes(req.body.genero)) sets.genero = req.body.genero;
     for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes"]) {
       if (typeof req.body[campo] === "string") sets[campo] = req.body[campo].slice(0, 500);
     }

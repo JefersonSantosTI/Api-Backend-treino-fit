@@ -1,28 +1,27 @@
 // =========================================================
 // BIBLIOTECA ÚNICA DE EXERCÍCIOS (usada pelo usuário comum E pelo personal)
-// Os nomes precisam ser EXATAMENTE os nomes dos vídeos do app.
-// Gravou um vídeo novo? Adicione o nome aqui e pronto: a IA passa a poder usar.
+// As listas abaixo são montadas a partir de catalogoExercicios.js.
+// Gravou um vídeo novo? Adicione UMA linha lá e pronto: a IA passa a poder usar.
 // =========================================================
+import { nomesDe } from "./catalogoExercicios.js";
 
+const daCategoria = (categoria) => nomesDe((e) => e.categoria === categoria);
 export const BIBLIOTECA = {
-  musculacao: [
-    "Supino Reto", "Supino Inclinado", "Crucifixo Reto", "Crucifixo Inclinado",
-    "Puxada Frontal", "Remada Curvada", "Remada Baixa", "Remada Cavalinho",
-    "Elevacao Lateral", "Desenvolvimento",
-    "Agachamento Livre", "Leg Press", "Cadeira Extensora", "Mesa Flexora", "Afundo",
-    "Elevacao Pelvica", "Panturrilha em Pe",
-    "Rosca Direta", "Triceps Testa", "Triceps Corda",
-  ],
-  metabolico: [
-    "Burpees", "Polichinelos", "Agachamento Salto", "Corrida Estacionaria", "Escalador",
-  ],
-  core: ["Prancha Isometrica", "Abdominal Infra", "Flexao Corporal"],
-  potencia: ["Levantamento Terra", "Stiff", "Barra Fixa"],
+  musculacao: daCategoria("musculacao"),
+  metabolico: daCategoria("metabolico"),
+  core: daCategoria("core"),
+  potencia: daCategoria("potencia"),
 };
 
 export const TODOS_EXERCICIOS = [
   ...BIBLIOTECA.musculacao, ...BIBLIOTECA.metabolico, ...BIBLIOTECA.core, ...BIBLIOTECA.potencia,
 ];
+
+// Continuam reconhecidos (planos antigos), mas a IA não os escolhe em planos novos
+export const SEM_VIDEO = nomesDe((e) => !e.video);
+
+// Exigem técnica ou força que o iniciante ainda não tem
+const AVANCADOS = nomesDe((e) => e.avancado);
 
 // Mesmo enum do Model Aluno (RotinaDiariaSchema.dia)
 export const DIAS_SEMANA = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
@@ -48,33 +47,20 @@ export function diasDeTreino(frequencia) {
 // some da lista que a IA pode escolher — não depende da IA "lembrar".
 // ⚠️ Revise com um profissional e ajuste à sua realidade.
 // =========================================================
+const bloqueados = (lesao) => nomesDe((e) => e.evitar.includes(lesao));
 const RESTRICOES_POR_LESAO = [
-  {
-    termos: ["joelho", "patela", "menisco", "lca", "ligamento cruzado", "condromalacia"],
-    evitar: ["Agachamento Salto", "Burpees", "Corrida Estacionaria", "Afundo", "Polichinelos"],
-  },
-  {
-    termos: ["lombar", "coluna", "hernia", "ciatico", "costas", "protrusao"],
-    evitar: ["Levantamento Terra", "Stiff", "Remada Curvada", "Agachamento Livre", "Agachamento Salto", "Burpees"],
-  },
-  {
-    termos: ["ombro", "manguito", "bursite", "tendinite no ombro"],
-    evitar: ["Desenvolvimento", "Triceps Testa", "Barra Fixa", "Burpees", "Supino Inclinado"],
-  },
-  {
-    termos: ["punho", "pulso", "tunel do carpo"],
-    evitar: ["Flexao Corporal", "Burpees", "Escalador", "Triceps Testa"],
-  },
-  {
-    termos: ["tornozelo", "calcanhar", "fascite", "canela"],
-    evitar: ["Agachamento Salto", "Burpees", "Polichinelos", "Corrida Estacionaria"],
-  },
+  { termos: ["joelho", "patela", "menisco", "lca", "ligamento cruzado", "condromalacia"], evitar: bloqueados("joelho") },
+  { termos: ["lombar", "coluna", "hernia", "ciatico", "costas", "protrusao"], evitar: bloqueados("lombar") },
+  { termos: ["ombro", "manguito", "bursite", "tendinite no ombro"], evitar: bloqueados("ombro") },
+  { termos: ["punho", "pulso", "tunel do carpo"], evitar: bloqueados("punho") },
+  { termos: ["tornozelo", "calcanhar", "fascite", "canela"], evitar: bloqueados("tornozelo") },
+  { termos: ["quadril", "trocanter", "iliotibial"], evitar: bloqueados("quadril") },
 ];
 
 export const semAcento = (txt = "") =>
   String(txt).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-export function exerciciosPermitidos(lesoes = "", { semMetabolico = false } = {}) {
+export function exerciciosPermitidos(lesoes = "", { semMetabolico = false, nivel = "" } = {}) {
   const texto = semAcento(lesoes);
   const removidos = new Set();
   const semLesao = !texto.trim() || /^(nenhuma?|nao|n\/a|-)$/.test(texto.trim());
@@ -87,7 +73,8 @@ export function exerciciosPermitidos(lesoes = "", { semMetabolico = false } = {}
   if (semMetabolico) BIBLIOTECA.metabolico.forEach((e) => removidos.add(e));
 
   return {
-    permitidos: TODOS_EXERCICIOS.filter((e) => !removidos.has(e)),
+    permitidos: TODOS_EXERCICIOS.filter((e) => !removidos.has(e) && !SEM_VIDEO.includes(e)
+      && !(/inici/i.test(nivel) && AVANCADOS.includes(e))),
     removidos: [...removidos],
   };
 }
@@ -145,22 +132,24 @@ export function schemaTreino(permitidos, dias) {
 // EQUILÍBRIO DA SEMANA: cada grande grupo precisa aparecer, e o mesmo
 // grupo não pode ser treinado pesado em dois dias seguidos (recuperação).
 // =========================================================
+const doGrupo = (...grupos) => nomesDe((e) => grupos.includes(e.grupo));
 export const GRUPOS_MUSCULARES = {
-  Peito: ["Supino Reto", "Supino Inclinado", "Crucifixo Reto", "Crucifixo Inclinado", "Flexao Corporal"],
-  Costas: ["Puxada Frontal", "Remada Curvada", "Remada Baixa", "Remada Cavalinho", "Barra Fixa"],
-  Ombros: ["Elevacao Lateral", "Desenvolvimento"],
-  "Pernas (quadríceps)": ["Agachamento Livre", "Leg Press", "Cadeira Extensora", "Afundo"],
-  "Posterior e glúteos": ["Mesa Flexora", "Elevacao Pelvica", "Stiff", "Levantamento Terra"],
+  Peito: doGrupo("Peito"),
+  Costas: doGrupo("Costas"),
+  Ombros: doGrupo("Ombros"),
+  "Pernas (quadríceps)": doGrupo("Quadríceps"),
+  "Posterior e glúteos": doGrupo("Posterior", "Glúteos"),
 };
 const GRUPOS_GRANDES = ["Peito", "Costas", "Pernas (quadríceps)", "Posterior e glúteos"];
 const contarGrupo = (dia, grupo) => (dia?.exercicios || []).filter((e) => GRUPOS_MUSCULARES[grupo].includes(e.nome)).length;
 
-export function validarEquilibrio(lista, diasEsperados, permitidos) {
+// minimos: exceções por grupo (ex.: { Peito: 1 } quando o peito é leve de propósito)
+export function validarEquilibrio(lista, diasEsperados, permitidos, minimos = {}) {
   const erros = [];
   const minimo = diasEsperados.length >= 3 ? 2 : 1;
   for (const grupo of Object.keys(GRUPOS_MUSCULARES)) {
     if (!GRUPOS_MUSCULARES[grupo].some((e) => permitidos.includes(e))) continue; // bloqueado por lesão
-    const min = grupo === "Ombros" ? 1 : minimo;
+    const min = minimos[grupo] ?? (grupo === "Ombros" ? 1 : minimo);
     const total = lista.reduce((t, d) => t + contarGrupo(d, grupo), 0);
     if (total < min) erros.push(`Semana desequilibrada: ${grupo} aparece em ${total} exercício(s); precisa de pelo menos ${min} na semana.`);
   }
@@ -178,7 +167,7 @@ export function validarEquilibrio(lista, diasEsperados, permitidos) {
   return erros;
 }
 
-export function validarTreino(treino, diasEsperados, permitidos) {
+export function validarTreino(treino, diasEsperados, permitidos, minimos = {}) {
   const erros = [];
   const lista = Array.isArray(treino?.treinoSemanal) ? treino.treinoSemanal : [];
   const diasRecebidos = lista.map((d) => d.dia);
@@ -198,12 +187,12 @@ export function validarTreino(treino, diasEsperados, permitidos) {
       if (!(e.series >= 1 && e.series <= 6)) erros.push(`${e.nome} em ${d.dia}: séries devem ficar entre 1 e 6.`);
     }
   }
-  if (!erros.length) erros.push(...validarEquilibrio(lista, diasEsperados, permitidos));
+  if (!erros.length) erros.push(...validarEquilibrio(lista, diasEsperados, permitidos, minimos));
   return erros;
 }
 
 // Exercícios de carga alta na lombar: repetição alta aumenta o risco (técnica cai com a fadiga)
-const PESADOS = ["Levantamento Terra", "Stiff"];
+const PESADOS = ["Levantamento Terra", "Stiff", "Stiff com Halteres"];
 function repsSeguras(nome, reps) {
   const txt = String(reps || "10-12");
   if (!PESADOS.includes(nome) || /s|min/i.test(txt)) return txt;

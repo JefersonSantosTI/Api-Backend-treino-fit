@@ -24,7 +24,19 @@ export const CONFIG = {
   gorduraPercentualMinimo: 0.20, // nunca abaixo disso, nem quando o carboidrato fica baixo
   toleranciaGordura: { min: 0.85, max: 1.35 }, // soma do dia em relação à meta
   // Piso de calorias no emagrecimento (diretriz AHA/ACC/TOS: 1200-1500 mulher, 1500-1800 homem)
-  pisoKcal: { Feminino: 1200, Masculino: 1500 },
+  pisoKcal: { Feminino: 1200, Masculino: 1500, "Não informado": 1350 },
+  // Proteína e gordura (g por kg) por gênero e objetivo. A mulher tem menos massa magra por kg,
+  // então precisa de um pouco menos de proteína, e de mais gordura (saúde hormonal).
+  proteinaPorKg: {
+    Feminino: { emagrecimento: 1.8, hipertrofia: 1.8, manutencao: 1.6 },
+    Masculino: { emagrecimento: 2.0, hipertrofia: 2.0, manutencao: 1.6 },
+  },
+  gorduraPorKg: {
+    Feminino: { emagrecimento: 0.8, hipertrofia: 1.0, manutencao: 1.0 },
+    Masculino: { emagrecimento: 0.7, hipertrofia: 0.9, manutencao: 0.9 },
+  },
+  gorduraMinimaPorKg: { Feminino: 0.7, Masculino: 0.6 }, // quando o carboidrato fica baixo
+  tmbAjuste: { Feminino: -161, Masculino: 5, "Não informado": -78 }, // Mifflin-St Jeor (não informado = média)
   // Gasto diário no emagrecimento: base do dia + um pouco por treino da semana.
   // 1h de musculação gasta ~17% da TMB; dividido por 7 dias dá ~0,025 por treino.
   // É conservador de propósito: superestimar o gasto anula o déficit.
@@ -81,7 +93,12 @@ export function normalizarPerfil(d = {}) {
   }
   idade = Math.round(idade);
 
-  const genero = /^(f|mulher|femin)/.test(semAcento(d.genero)) ? "Feminino" : "Masculino";
+  // Sem gênero informado não vira mais "Masculino" em silêncio: usa a média e avisa
+  const g = semAcento(d.genero ?? "").trim();
+  const genero = /^(f|mulher)/.test(g) ? "Feminino" : /^(m|homem)/.test(g) ? "Masculino" : "Não informado";
+  if (genero === "Não informado") {
+    alertas.push("Gênero não informado: usei valores médios e um treino equilibrado. Preencha o gênero na ficha para personalizar treino e dieta.");
+  }
 
   // "3 a 4 dias" -> 3  (antes virava 34 e caía no fator 1.725!)
   const diasMatch = String(d.diasTreino ?? "").match(/\d+/);
@@ -153,7 +170,7 @@ export function calcularPlanoEnergetico(p) {
     tmb = 370 + 21.6 * massaMagra;
     formula = `Katch-McArdle (BF ${p.percentualGordura}%)`;
   } else {
-    tmb = 10 * p.peso + 6.25 * alturaCm - 5 * p.idade + (p.genero === "Feminino" ? -161 : 5);
+    tmb = 10 * p.peso + 6.25 * alturaCm - 5 * p.idade + (CONFIG.tmbAjuste[p.genero] ?? CONFIG.tmbAjuste["Não informado"]);
     formula = "Mifflin-St Jeor";
   }
 
@@ -180,7 +197,7 @@ export function calcularPlanoEnergetico(p) {
       alertas.push(`O déficit ficou menor (${arred(get - piso, 10)} kcal) para não passar do mínimo seguro de ${arred(piso, 10)} kcal por dia. A perda de peso tende a ser mais lenta: aumentar passos e cardio ajuda mais do que cortar comida.`);
     }
   } else if (objetivo === "hipertrofia" && imc >= CONFIG.imcRecomposicao) {
-    calorias = Math.max(get * 0.9, tmb + 100);
+    calorias = Math.max(get * 0.9, tmb + 100, Math.min(CONFIG.pisoKcal[p.genero], get));
     estrategia = "Recomposição corporal (leve déficit + treino de força)";
   } else if (objetivo === "hipertrofia") {
     calorias = get + CONFIG.superavitKcal;
@@ -200,15 +217,17 @@ export function calcularPlanoEnergetico(p) {
   const pesoIdeal = 25 * p.altura * p.altura;
   const pesoReferencia = imc > 30 ? pesoIdeal + 0.25 * (p.peso - pesoIdeal) : p.peso;
 
-  const protPorKg = objetivo === "manutencao" ? 1.6 : 2.0;
-  let gordPorKg = objetivo === "emagrecimento" ? 0.7 : 0.9;
+  const tabela = p.genero === "Feminino" ? "Feminino" : "Masculino";
+  const protPorKg = CONFIG.proteinaPorKg[tabela][objetivo];
+  const gordPorKg = CONFIG.gorduraPorKg[tabela][objetivo];
+  const gordMinima = CONFIG.gorduraMinimaPorKg[tabela];
   const proteinas = Math.round(pesoReferencia * protPorKg);
   let gorduras = Math.round(Math.max(pesoReferencia * gordPorKg, (calorias * CONFIG.gorduraPercentual) / 9));
   let carboidratos = (calorias - proteinas * 4 - gorduras * 9) / 4;
 
-  // Se sobrou pouco carbo, reduz a gordura até 0,6 g/kg (e 20% das calorias) antes de cortar carbo
-  if (carboidratos < 100 && gordPorKg > 0.6) {
-    gorduras = Math.min(gorduras, Math.round(Math.max(pesoReferencia * 0.6, (calorias * CONFIG.gorduraPercentualMinimo) / 9)));
+  // Se sobrou pouco carbo, reduz a gordura até o mínimo do gênero (e 20% das calorias) antes de cortar carbo
+  if (carboidratos < 100 && gordPorKg > gordMinima) {
+    gorduras = Math.min(gorduras, Math.round(Math.max(pesoReferencia * gordMinima, (calorias * CONFIG.gorduraPercentualMinimo) / 9)));
     carboidratos = (calorias - proteinas * 4 - gorduras * 9) / 4;
   }
   carboidratos = Math.max(Math.round(carboidratos), CONFIG.carboMinimoG);
@@ -226,6 +245,7 @@ export function calcularPlanoEnergetico(p) {
     fatorAtividade: fator,
     rotinaDia: p.rotinaDia || "",
     formula,
+    genero: p.genero,
     massaMagra: massaMagra ? Number(massaMagra.toFixed(1)) : null,
     objetivoAplicado: objetivo,
     estrategia,
@@ -900,6 +920,35 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
     }
   }
   return erros;
+}
+
+// Mulher: cada dia (seguindo a opção 1, 2 ou 3) precisa ter fonte de ferro e de cálcio.
+// As listas têm opções sem carne e sem leite para quem é vegano ou não pode lactose.
+const FONTES_FERRO = /Feijão|Lentilha|Grão-de-bico|Patinho|Alcatra|Carne moída|Fígado|Sardinha|Couve|Tofu/;
+const FONTES_CALCIO = /Leite|Iogurte|Queijo|Ricota|Requeijão|Sardinha|Couve|Tofu|Chia/;
+export function validarNutrientesPorGenero(dieta, perfil) {
+  if (perfil.genero !== "Feminino") return [];
+  const erros = [];
+  for (let j = 0; j < 3; j++) {
+    const alimentos = (dieta?.refeicoes || []).flatMap((r) => (r.opcoes?.[j]?.itens || []).map((i) => i.alimento));
+    if (!alimentos.length) continue;
+    if (!alimentos.some((a) => FONTES_FERRO.test(a))) erros.push(`Somando as opções ${j + 1}, falta fonte de ferro (feijão, lentilha, carne vermelha, sardinha, couve ou tofu), respeitando as restrições da aluna.`);
+    if (!alimentos.some((a) => FONTES_CALCIO.test(a))) erros.push(`Somando as opções ${j + 1}, falta fonte de cálcio (leite, iogurte, queijo; ou couve, tofu, sardinha, chia), respeitando as restrições da aluna.`);
+  }
+  return erros;
+}
+
+// Dica fixa por gênero (não depende da IA). Referências diárias: DRI/IOM.
+export function dicaPorGenero(perfil) {
+  if (perfil.genero === "Feminino") {
+    const depois50 = perfil.idade > 50;
+    const ferro = depois50 ? "" : "Ferro: a mulher perde ferro na menstruação e precisa de cerca de 18 mg por dia. Coma feijão, lentilha ou carne com uma fruta cítrica, e deixe o café para 1 hora depois. ";
+    return `${ferro}Cálcio: cerca de ${depois50 ? "1.200" : "1.000"} mg por dia (leite, iogurte e queijo; ou couve, tofu e sardinha, se não puder leite). Fibras: perto de ${depois50 ? 21 : 25} g por dia, com feijão, frutas, legumes e aveia.`;
+  }
+  if (perfil.genero === "Masculino") {
+    return `Fibras: perto de ${perfil.idade > 50 ? 30 : 38} g por dia (feijão, aveia, frutas e legumes) ajudam na saciedade e no colesterol.`;
+  }
+  return "";
 }
 
 // Converte para o formato que o app/Mongo já usa: { refeicao, opcoes: [String] }

@@ -3,6 +3,7 @@ import { normalizarPerfil, CONFIG } from "./calculosNutricionais.js";
 import {
   BIBLIOTECA, diasDeTreino, exerciciosPermitidos, schemaTreino, validarTreino, sanitizarTreino,
 } from "./bibliotecaExercicios.js";
+import { montarPlanoSemanal, textoDoPlano, aplicarEnfase, resumoDaEnfase } from "./enfaseTreino.js";
 
 // A decisão "objetivo x IMC" agora é feita em CÓDIGO (sempre igual),
 // e a IA só recebe a estratégia já escolhida.
@@ -49,8 +50,15 @@ export default async function gerarDadosTreino(objetivo, perfilBruto = {}) {
     const imc = p.peso / (p.altura * p.altura);
     const dias = diasDeTreino(p.diasTreino || 3);
     const estrategia = definirEstrategia(p.objetivo, imc);
-    const { permitidos, removidos } = exerciciosPermitidos(p.lesoes, { semMetabolico: estrategia.semMetabolico });
+    const { permitidos, removidos } = exerciciosPermitidos(p.lesoes, { semMetabolico: estrategia.semMetabolico, nivel: p.nivel });
     const removidosPorLesao = removidos.filter((r) => !estrategia.semMetabolico || !BIBLIOTECA.metabolico.includes(r));
+
+    // Divisão da semana por gênero, definida em código. Com "foco específico" a IA segue o foco pedido.
+    const plano = p.focoEspecifico ? null : montarPlanoSemanal(p.genero, dias, estrategia, permitidos);
+    const temMetabolico = permitidos.some((e) => BIBLIOTECA.metabolico.includes(e));
+    const montar = (t) => (plano
+      ? { ...t, treinoSemanal: aplicarEnfase(t?.treinoSemanal, plano, { permitidos, nivel: p.nivel, objetivo: p.objetivo }) }
+      : t);
 
     const system = `Você é o Head Coach Biomecânico do Treino Fit: especialista em cinesiologia, fisiologia do exercício e periodização.
 Gere a planilha semanal de treino do aluno em JSON (o formato é validado automaticamente).
@@ -67,14 +75,17 @@ REGRAS OBRIGATÓRIAS
 5. "series": número inteiro de 2 a 5. "reps": faixa ou tempo (ex.: "8-12", "15-20", "40s"). "descanso": ex. "60s".
 6. "obs": 1 frase técnica útil (cadência, amplitude, respiração, ou proteção articular).
 7. Ajuste o volume ao nível: Iniciante = 2-3 séries e técnica; Intermediário = 3-4; Avançado = 4-5 e técnicas avançadas (drop-set, rest-pause) em 1-2 exercícios.
-8. EQUILÍBRIO DA SEMANA (conferido pelo sistema): peito, costas, quadríceps e posterior/glúteos precisam de pelo menos ${dias.length >= 3 ? 2 : 1} exercício(s) cada na semana, e ombros de pelo menos 1. O MESMO grupo grande não pode ter 2+ exercícios em dois dias SEGUIDOS do calendário (ex.: Segunda e Terça).
+8. EQUILÍBRIO DA SEMANA (conferido pelo sistema): peito, costas, quadríceps e posterior/glúteos precisam de pelo menos ${dias.length >= 3 ? 2 : 1} exercício(s) cada na semana${plano?.minimos?.Peito === 1 ? " (peito: 1)" : ""}, e ombros de pelo menos 1. O MESMO grupo grande não pode ter 2+ exercícios em dois dias SEGUIDOS do calendário (ex.: Segunda e Terça).
 9. Levantamento Terra e Stiff: no máximo 8-12 repetições, mesmo em emagrecimento.
-10. Ênfase: siga o "foco específico" se informado. Se não houver, Feminino = ênfase em glúteos e membros inferiores; Masculino = ênfase em membros superiores — sem negligenciar o restante do corpo.
+10. Ênfase: ${plano ? plano.texto : 'siga o "foco específico" do aluno, sem negligenciar o restante do corpo.'}
 
 ESTRATÉGIA DEFINIDA PELO SISTEMA: ${estrategia.caso}
 ${estrategia.texto}
 
-DIVISÃO SUGERIDA: ${divisaoSugerida(dias.length, p.nivel)}
+${plano
+      ? `DIVISÃO DA SEMANA (obrigatória e conferida pelo sistema: em cada dia, use exatamente a quantidade de exercícios de cada grupo, escolhendo só entre os nomes indicados e variando ao longo da semana):
+${textoDoPlano(plano, permitidos)}`
+      : `DIVISÃO SUGERIDA: ${divisaoSugerida(dias.length, p.nivel)}`}${temMetabolico || estrategia.semMetabolico ? "" : "\nEste aluno não pode fazer exercícios metabólicos: ignore os pedidos de metabólico acima."}
 
 LESÕES: ${removidosPorLesao.length
       ? `Por causa de "${p.lesoes}", estes exercícios foram REMOVIDOS: ${removidosPorLesao.join(", ")}. Nos exercícios que envolvem a região afetada, escreva em "obs" a orientação de proteção.`
@@ -93,14 +104,16 @@ Lesões/dores: ${p.lesoes}
       nome: "treino_semanal",
       schema: schemaTreino(permitidos, dias),
       messages: [{ role: "system", content: system }, { role: "user", content: user }],
-      validar: (t) => validarTreino(t, dias, permitidos),
+      validar: (t) => validarTreino(montar(t), dias, permitidos, plano?.minimos),
       temperature: 0.4,
     });
 
+    const treinoSemanal = sanitizarTreino(montar(resultado).treinoSemanal, permitidos);
     return {
       fase: resultado.fase,
       estrategia: resultado.estrategia,
-      treinoSemanal: sanitizarTreino(resultado.treinoSemanal, permitidos),
+      treinoSemanal,
+      enfase: resumoDaEnfase(treinoSemanal, p.genero),
       exerciciosRemovidosPorLesao: removidosPorLesao,
       avisos,
     };

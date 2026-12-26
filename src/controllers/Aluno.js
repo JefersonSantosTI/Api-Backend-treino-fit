@@ -43,7 +43,7 @@ const AlunoSchema = new mongoose.Schema({
   peso: { type: Number },
   altura: { type: Number },
   idade: { type: Number },
-  genero: { type: String, default: 'Masculino' },
+  genero: { type: String, default: '' }, // vazio = não informado (treino equilibrado + aviso)
   nivel: { type: String, default: 'Intermediário' },
   diasTreino: { type: String, default: '5' },
   horarioTreino: { type: String, default: '' }, // ✅ NOVO: melhora o posicionamento de pré/pós-treino
