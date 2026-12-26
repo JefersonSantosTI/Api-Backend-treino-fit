@@ -227,3 +227,19 @@ test("o reforço do pós-treino respeita as restrições", () => {
   assert.doesNotMatch(nomes("Alergia a camarão, frango e ovo"), /Frango|Ovo/);
   assert.match(nomes("Sem lactose Alimentos OBRIGATÓRIOS na dieta: Frango, Arroz."), /Frango|Ovo|Atum/);
 });
+
+test("azeite no café e nos lanches só com ovo mexido, com 1 colher de chá", () => {
+  const meta = { kcal: 370, proteinas: 23, gorduras: 15 };
+  const tapioca = ["Tapioca (goma hidratada)", 60, "Frango desfiado (peito cozido)", 70, "Abacaxi", 80, "Azeite de oliva", 15];
+  for (const nome of ["Café da manhã", "Lanche da tarde (Pré-treino)", "Ceia (Pós-treino)", "Café ao acordar"]) {
+    const o = umaRefeicao(nome, meta, tapioca);
+    assert.doesNotMatch(o.descricao, /azeite/, o.descricao);
+    assert.ok(Math.abs(o.kcal - meta.kcal) <= 35 && o.gorduras >= 5, `${o.descricao} ${o.kcal} G${o.gorduras}`);
+    assert.doesNotMatch(umaRefeicao(nome, meta, tapioca, "Não gosto de abacate").descricao, /abacate|azeite/);
+    const ovo = umaRefeicao(nome, meta, ["Pão francês", 50, "Ovo cozido ou mexido", 100, "Azeite de oliva", 15]);
+    assert.match(ovo.descricao, /ovos? mexidos? \(\d+g\) com 1 colher de chá de azeite \(5g\)/, ovo.descricao);
+  }
+  assert.match(umaRefeicao("Almoço", { kcal: 500, proteinas: 35, gorduras: 20 }, PRINCIPAL[1]).descricao, /azeite do preparo/);
+  const solto = prepararDieta({ refeicoes: [{ nome: "Café da manhã", opcoes: [{ itens: itens(tapioca, 1) }] }] });
+  assert.ok(validarDieta(solto, planoDe(mulher), [{ nome: "Café da manhã", ...meta }]).some((e) => /azeite no café/.test(e)));
+});
