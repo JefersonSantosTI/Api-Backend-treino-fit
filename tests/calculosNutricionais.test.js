@@ -260,3 +260,30 @@ test("aviso do plano ajustado: números iguais aos do cálculo, com e sem person
 test("dicas da IA sobre azeite ou óleo não aparecem", () => {
   assert.deepEqual(dicasSemAzeite(["Use azeite de oliva para temperar ou finalizar as refeições.", "Cozinhe com pouco óleo", "Beba água ao longo do dia"]), ["Beba água ao longo do dia"]);
 });
+
+test("no máximo 1 pote de iogurte por opção, completando com cottage ou fruta", () => {
+  const meta = { kcal: 270, proteinas: 25, gorduras: 7, proteinaMinima: 20 };
+  const tres = ["Iogurte natural integral", 170, "Iogurte natural desnatado", 340, "Banana prata", 70];
+  for (const nome of ["Ceia (Pós-treino)", "Café da manhã", "Lanche da tarde"]) {
+    const o = umaRefeicao(nome, nome.startsWith("Ceia") ? meta : { kcal: 300, proteinas: 18, gorduras: 8 }, tres);
+    const iogurte = o.itens.filter((it) => /^Iogurte/.test(it.alimento));
+    assert.ok(iogurte.length <= 1 && iogurte.every((it) => it.gramas === 170), o.descricao);
+    assert.ok(o.itens.some((it) => ["Frutas"].includes(ALIMENTOS[it.alimento].grupo) || it.alimento === "Queijo cottage"), o.descricao);
+    if (nome.startsWith("Ceia")) assert.ok(o.proteinas >= 20 && Math.abs(o.kcal - meta.kcal) <= 35, `${o.descricao} ${o.kcal} P${o.proteinas}`);
+  }
+  assert.doesNotMatch(umaRefeicao("Lanche da tarde", { kcal: 300, proteinas: 18, gorduras: 8 }, tres, "Não gosto de queijo").descricao, /cottage/);
+});
+
+test("proteína do dia chega a pelo menos 93% da meta mesmo com café e lanches fracos", () => {
+  const FRACOS = [
+    ["Pão francês", 50, "Queijo minas frescal", 30, "Maçã", 130],
+    ["Iogurte natural desnatado", 340, "Banana prata", 70, "Aveia em flocos", 30],
+    ["Tapioca (goma hidratada)", 60, "Ovo cozido ou mexido", 50, "Uva", 80],
+  ];
+  for (const horarioTreino of ["06:00", "18:00", "19:30"]) {
+    const plano = hiper({ genero: "Feminino", peso: 80, altura: 1.6, diasTreino: "6" }), metas = distribuirRefeicoes(plano, horarioTreino);
+    const daIA = { refeicoes: metas.map((m) => ({ nome: m.nome, opcoes: (/Almoço|Jantar/.test(m.nome) ? PRINCIPAL : FRACOS).map((l) => ({ itens: itens(l, 1) })) })) };
+    const dieta = prepararDieta(ajustarPorcoes(incluirAzeiteDoPreparo(daIA, metas), metas), metas);
+    for (const t of totaisPorOpcao(dieta)) assert.ok(t.proteinas >= plano.proteinas * 0.93, JSON.stringify({ horarioTreino, t, meta: plano.proteinas }));
+  }
+});

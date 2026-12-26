@@ -50,6 +50,7 @@ export const CONFIG = {
   rotinaExtra: { sentado: 0, em_pe: 0.10, pesado: 0.25 },
   toleranciaRefeicao: 0.07,    // cada opção: ±7% da meta da refeição...
   toleranciaRefeicaoKcal: 35,  // ...ou ±35 kcal nos lanches pequenos (ovo, fruta e pão são inteiros)
+  proteinaMinimaDia: 0.93,     // soma do dia em cada opção: pelo menos 93% da meta de proteína
   toleranciaDia: 0.05,         // soma do dia: ±5%
   // Pós-treino: alvo de proteína (g por kg, entre alvoMin e alvoMax) e o mínimo aceito em CADA opção.
   // O que sobe aqui sai das outras refeições: a proteína total do dia não muda.
@@ -579,8 +580,8 @@ export const ALIMENTOS = {
   // ---------- Laticínios ----------
   "Leite integral":                A("Laticínios", 61, 2.9, 4.5, 3.2, { max: 400, ml: true, medida: [200, "copo de leite integral", "copos de leite integral"], passo: 100, min: 100 }),
   "Leite desnatado":               A("Laticínios", 35, 3.4, 5.0, 0.1, { max: 400, ml: true, medida: [200, "copo de leite desnatado", "copos de leite desnatado"], passo: 100, min: 100 }),
-  "Iogurte natural integral":      A("Laticínios", 51, 4.1, 1.9, 3.0, { un: 170, unNome: ["pote de iogurte natural", "potes de iogurte natural"], max: 340 }),
-  "Iogurte natural desnatado":     A("Laticínios", 41, 3.8, 5.8, 0.3, { un: 170, unNome: ["pote de iogurte desnatado", "potes de iogurte desnatado"], max: 340 }),
+  "Iogurte natural integral":      A("Laticínios", 51, 4.1, 1.9, 3.0, { un: 170, unNome: ["pote de iogurte natural", "potes de iogurte natural"], max: 170 }),
+  "Iogurte natural desnatado":     A("Laticínios", 41, 3.8, 5.8, 0.3, { un: 170, unNome: ["pote de iogurte desnatado", "potes de iogurte desnatado"], max: 170 }),
   "Queijo minas frescal":          A("Laticínios", 264, 17.4, 3.2, 20.2, { max: 60, medida: [30, "fatia de queijo minas frescal", "fatias de queijo minas frescal"], passo: 30, min: 30 }),
   "Queijo muçarela":               A("Laticínios", 330, 22.6, 3.0, 25.2, { un: 20, unNome: ["fatia de muçarela", "fatias de muçarela"], max: 60 }),
   "Ricota":                        A("Laticínios", 140, 12.6, 3.8, 8.1, { max: 90, medida: [30, "fatia de ricota", "fatias de ricota"], passo: 30, min: 30 }),
@@ -856,7 +857,7 @@ function otimizarGramas(validos, meta) {
     const gordura = meta.gorduras ? Math.abs(somar(gramas, "g") - meta.gorduras) / meta.gorduras : 0;
     const mudanca = gramas.reduce((t, g, i) => t + Math.abs(Math.log(g / itensBase[i].original)), 0) / gramas.length;
     const abaixo = meta.proteinaMinima ? Math.max(0, meta.proteinaMinima - somar(gramas, "p")) : 0; // pós-treino
-    return fora + (abaixo > 0 ? 3 + abaixo : 0) + kcal * 20 + falta * 5 + sobra * 2 + gordura * (meta.pesoGordura || 2) + mudanca * 0.3;
+    return fora + (abaixo > 0 ? 3 + abaixo : 0) + kcal * 20 + falta * (meta.pesoProteina || 5) + sobra * 2 + gordura * (meta.pesoGordura || 2) + mudanca * 0.3;
   };
 
   let atual = itensBase.map(({ lim, original }) => limitar(lim, original));
@@ -896,7 +897,9 @@ function otimizarGramas(validos, meta) {
   };
 }
 
-// O mesmo alimento listado duas vezes vira um item só (senão apareceriam duas porções pequenas)
+// O mesmo alimento listado duas vezes vira um item só (senão apareceriam duas porções pequenas).
+// Iogurte: um tipo só por opção (o limite é 1 pote; natural + desnatado juntos fica estranho).
+const EH_IOGURTE = /^Iogurte/;
 function juntarRepetidos(itens) {
   const porNome = new Map();
   for (const it of itens || []) {
@@ -904,7 +907,9 @@ function juntarRepetidos(itens) {
     const antes = porNome.get(it.alimento);
     porNome.set(it.alimento, antes ? { ...antes, gramas: antes.gramas + it.gramas } : { ...it });
   }
-  return [...porNome.values()];
+  const lista = [...porNome.values()];
+  const iogurte = lista.find((it) => EH_IOGURTE.test(it.alimento));
+  return lista.filter((it) => it === iogurte || !EH_IOGURTE.test(it.alimento));
 }
 
 // Pode sair da refeição sem descaracterizar o prato: nunca o azeite do preparo, a última fonte
@@ -947,7 +952,27 @@ const PROTEINAS_DE_REFORCO = [
   ["Queijo cottage", /queijo|lactose|leite|laticinio|caseina|vegan/],
   ["Iogurte natural desnatado", /iogurte|lactose|leite|laticinio|caseina|vegan/],
 ];
-function reforcarProteina(opcao, meta, nomeRefeicao, naoPode, usados) {
+// Lanche com 1 pote de iogurte e espaço sobrando: completa com cottage ou fruta
+const COMPLEMENTOS_DO_IOGURTE = [
+  ["Queijo cottage", /queijo|lactose|leite|laticinio|caseina|vegan/],
+  ["Banana prata", /banana/], ["Maçã", /maca\b/], ["Morango", /morango/], ["Mamão papaia", /mamao/],
+];
+function completarLanche(opcao, meta, naoPode) {
+  const itens = juntarRepetidos(opcao.itens);
+  if (!meta.maxAzeite || !itens.some((it) => EH_IOGURTE.test(it.alimento))) return opcao;
+  const base = encaixar(itens, meta);
+  const soma = (l, campo) => l.reduce((t, it) => t + (ALIMENTOS[it.alimento][campo] * it.gramas) / 100, 0);
+  if (base.resolvido && soma(base.itens, "p") >= meta.proteinas * 0.8) return opcao;
+  const melhor = COMPLEMENTOS_DO_IOGURTE
+    .filter(([nome, proibido]) => !proibido.test(naoPode) && !itens.some((it) => it.alimento === nome))
+    .map(([nome]) => [...itens, { alimento: nome, gramas: limitesDaPorcao(nome).min }])
+    .map((lista) => ({ lista, ...encaixar(lista, meta) }))
+    .sort((a, b) => a.custo - b.custo)[0];
+  return melhor && melhor.custo < base.custo ? { ...opcao, itens: melhor.lista } : opcao;
+}
+
+function reforcarProteina(opcaoDaIA, meta, nomeRefeicao, naoPode, usados) {
+  const opcao = completarLanche(opcaoDaIA, meta, naoPode);
   const base = encaixar(opcao.itens, meta);
   const proteina = base.itens.reduce((t, it) => t + (ALIMENTOS[it.alimento].p * it.gramas) / 100, 0);
   if (!meta.proteinaMinima || proteina >= meta.proteinaMinima) return { ...opcao, itens: base.itens };
@@ -1016,7 +1041,7 @@ function desvioDoDia(opcoes, metas) {
   const alvo = (campo) => metas.reduce((t, m, i) => (opcoes[i]?.itens ? t + (m[campo] || 0) : t), 0);
   const razao = (campo) => (alvo(campo) ? soma(campo) / alvo(campo) : 1);
   const fora = (valor, min, max) => Math.max(0, min - valor, valor - max);
-  return fora(razao("kcal"), 0.97, 1.03) * 3 + fora(razao("proteinas"), 0.93, 1.4) + fora(razao("gorduras"), 0.93, 1.2);
+  return fora(razao("kcal"), 0.97, 1.03) * 3 + fora(razao("proteinas"), 0.98, 1.3) * 2 + fora(razao("gorduras"), 0.93, 1.2);
 }
 
 // restricoes: texto da ficha + observações (só é usado para não acrescentar o que a pessoa não come)
@@ -1054,12 +1079,12 @@ export function ajustarPorcoes(dietaIA, metasDoDia, restricoes = "") {
     if (extraP <= 0 && extraG <= 0 && Math.abs(saldoK) < 10) continue;
     // Testa alguns equilíbrios entre proteína e gordura e fica com o que deixa o DIA mais perto das metas
     const atual = refeicoes.map((r) => r.opcoes[j]);
-    const variantes = [atual, ...[2, 5, 10].map((pesoGordura) => atual.map((opcao, i) => {
+    const variantes = [atual, ...[[2, 5], [5, 5], [10, 5], [2, 12], [5, 12], [10, 20]].map(([pesoGordura, pesoProteina]) => atual.map((opcao, i) => {
       const original = originais[i].opcoes?.[j];
       if (!principais.includes(i) || !original?.itens) return opcao;
       const limiteK = metas[i].kcal * CONFIG.toleranciaRefeicao * 0.7;
       const kcal = metas[i].kcal + Math.min(Math.max(saldoK, -limiteK), limiteK);
-      return { ...original, itens: acertarGramas(original.itens, { ...metas[i], kcal, pesoGordura, proteinas: metas[i].proteinas + extraP, gorduras: metas[i].gorduras + extraG }) };
+      return { ...original, itens: acertarGramas(original.itens, { ...metas[i], kcal, pesoGordura, pesoProteina, proteinas: metas[i].proteinas + extraP, gorduras: metas[i].gorduras + extraG }) };
     }))];
     const melhor = variantes.map((dia) => ({ dia, nota: desvioDoDia(dia, metas) })).reduce((a, b) => (b.nota < a.nota ? b : a));
     for (const i of principais) refeicoes[i].opcoes[j] = melhor.dia[i];
@@ -1148,6 +1173,8 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
       if (meta.proteinaMinima && o.proteinas < meta.proteinaMinima) {
         erros.push(`${r.nome}, opção ${j + 1}: tem ${o.proteinas}g de proteína; o pós-treino precisa de pelo menos ${meta.proteinaMinima}g. Inclua uma boa fonte de proteína (frango, carne magra, ovos, atum, iogurte, cottage), respeitando as restrições.`);
       }
+      const potes = (o.itens || []).filter((it) => EH_IOGURTE.test(it.alimento)).reduce((t, it) => t + it.gramas, 0) / 170;
+      if (potes > 1) erros.push(`${r.nome}, opção ${j + 1}: use no máximo 1 pote de iogurte e complete com fruta ou cottage.`);
       const tolerancia = toleranciaKcal(meta);
       if (Math.abs(o.kcal - meta.kcal) > tolerancia) {
         erros.push(`${r.nome}, opção ${j + 1}: dá ${o.kcal} kcal pela tabela, mas o alvo é ${meta.kcal} kcal (±${Math.round(tolerancia)} kcal). ${o.kcal < meta.kcal ? "AUMENTE as gramas ou acrescente alimentos" : "DIMINUA as gramas"}.`);
@@ -1176,7 +1203,7 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
     if (Math.abs(t.kcal - plano.calorias) / plano.calorias > CONFIG.toleranciaDia) {
       erros.push(`Somando as opções ${t.opcao}, o dia dá ${t.kcal} kcal; o alvo é ${plano.calorias} kcal (±${CONFIG.toleranciaDia * 100}%).`);
     }
-    if (t.proteinas < plano.proteinas * 0.85) {
+    if (t.proteinas < plano.proteinas * CONFIG.proteinaMinimaDia) {
       erros.push(`Somando as opções ${t.opcao}, a proteína dá ${t.proteinas}g; o alvo é ${plano.proteinas}g. Aumente as fontes proteicas.`);
     }
     if (t.gorduras < plano.gorduras * CONFIG.toleranciaGordura.min) {
