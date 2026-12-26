@@ -49,6 +49,7 @@ const AlunoSchema = new mongoose.Schema({
   horarioTreino: { type: String, default: '' }, // ✅ NOVO: melhora o posicionamento de pré/pós-treino
   trabalhoInicio: { type: String, default: '' }, // ✅ NOVO: expediente "HH:MM" (refeições em volta do trabalho)
   trabalhoFim: { type: String, default: '' },
+  rotinaDia: { type: String, default: '' }, // "sentado" | "em_pe" | "pesado": ajusta o gasto diário
   restricoes: { type: String, default: '' },
   lesoes: { type: String, default: '' },
 

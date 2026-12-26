@@ -68,7 +68,7 @@ const aplicarPlanoIA = async (aluno, observacoes = '') => {
   const dadosIA = {
     nome: aluno.nome, peso: aluno.peso, altura: aluno.altura, idade: aluno.idade,
     meta: aluno.objetivo, genero: aluno.genero, nivel: aluno.nivel, diasTreino: aluno.diasTreino,
-    horarioTreino: aluno.horarioTreino, trabalhoInicio: aluno.trabalhoInicio, trabalhoFim: aluno.trabalhoFim, restricoes: aluno.restricoes, lesoes: aluno.lesoes,
+    horarioTreino: aluno.horarioTreino, trabalhoInicio: aluno.trabalhoInicio, trabalhoFim: aluno.trabalhoFim, rotinaDia: aluno.rotinaDia, restricoes: aluno.restricoes, lesoes: aluno.lesoes,
     percentualGordura: aluno.medidas?.percentualGordura,
   };
   const textoMedidas = medidasEmTexto(aluno.medidas);
@@ -203,7 +203,7 @@ export const deletarAluno = async (req, res) => {
 // =========================================================
 export const matricularViaLinkIA = async (req, res) => {
   try {
-    const { nome, whatsapp, peso, altura, idade, genero, objetivo, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, restricoes, lesoes, personalRef } = req.body;
+    const { nome, whatsapp, peso, altura, idade, genero, objetivo, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, rotinaDia, restricoes, lesoes, personalRef } = req.body;
     if (!nome || !whatsapp || !personalRef) return res.status(400).json({ mensagem: "Dados obrigatórios ou link inválido." });
 
     const whats = normalizarWhatsapp(whatsapp);
@@ -217,7 +217,7 @@ export const matricularViaLinkIA = async (req, res) => {
       personalId: String(personalRef),
       nome, whatsapp: whats, objetivo: objetivo || 'Emagrecimento',
       statusTreino: 'Pendente', statusConta: 'Ativo', checkins: [],
-      genero, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, restricoes, lesoes, peso, altura, idade
+      genero, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, rotinaDia, restricoes, lesoes, peso, altura, idade
     });
     await novoAluno.save();
 
@@ -253,6 +253,7 @@ export const atualizarBiometria = async (req, res) => {
     aluno.horarioTreino = novosDados.horarioTreino ?? aluno.horarioTreino;
     aluno.trabalhoInicio = novosDados.trabalhoInicio ?? aluno.trabalhoInicio;
     aluno.trabalhoFim = novosDados.trabalhoFim ?? aluno.trabalhoFim;
+    aluno.rotinaDia = novosDados.rotinaDia ?? aluno.rotinaDia;
     // ?? permite o personal APAGAR uma restrição/lesão (string vazia); com || isso não era possível
     aluno.restricoes = novosDados.restricoes ?? aluno.restricoes;
     aluno.lesoes = novosDados.lesoes ?? aluno.lesoes;

@@ -46,7 +46,7 @@ export const perguntaReceita = async (req, res) => {
     // ✅ Dados do quiz que vão para o banco: na próxima conversa a IA já sabe tudo
     const camposPerfil = {};
     if (perfilExtraido) {
-      for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "restricoes", "lesoes"]) {
+      for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes", "lesoes"]) {
         if (perfilExtraido[campo]) camposPerfil[campo] = String(perfilExtraido[campo]).slice(0, 500);
       }
       for (const campo of ["peso", "altura", "idade"]) {
@@ -146,6 +146,7 @@ export const obterDadosUsuario = async (req, res) => {
       horarioTreino: usuario.horarioTreino || "",
       trabalhoInicio: usuario.trabalhoInicio || "",
       trabalhoFim: usuario.trabalhoFim || "",
+      rotinaDia: usuario.rotinaDia || "",
       restricoes: usuario.restricoes || "",
       lesoes: usuario.lesoes || "",
       treinoIA: treinoSalvoEmLista(usuario),
@@ -168,7 +169,7 @@ export const atualizarDadosOnboarding = async (req, res) => {
 
     const campos = { nome, peso: Number(peso), altura: Number(altura), idade: Number(idade), meta, WhatsApp: whatsappLimpo };
     // ✅ Antes só nome/peso/altura/idade/meta eram salvos: o resto do quiz se perdia
-    for (const campo of ["genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "restricoes", "lesoes"]) {
+    for (const campo of ["genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes", "lesoes"]) {
       if (req.body[campo] !== undefined) campos[campo] = String(req.body[campo] ?? "").slice(0, 500);
     }
 
@@ -219,7 +220,7 @@ export const reavaliarUsuario = async (req, res) => {
 
     const sets = { peso };
     if (OBJETIVOS_VALIDOS.includes(req.body.meta)) sets.meta = req.body.meta;
-    for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "trabalhoInicio", "trabalhoFim", "restricoes"]) {
+    for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes"]) {
       if (typeof req.body[campo] === "string") sets[campo] = req.body[campo].slice(0, 500);
     }
 
