@@ -61,6 +61,17 @@ const usuarioSchema = new mongoose.Schema({
         ml: { type: Number, default: 0 }
     },
 
+    // ✨ Radar da IA (só plano pago): a análise do dia fica salva aqui e vale até a meia-noite de São Paulo
+    radarIA: {
+        data: { type: String, default: "" }, // "AAAA-MM-DD"
+        status: { type: String, default: "" }, // "gerando" | "pronto" | "falhou"
+        iniciadoEm: { type: Date, default: null },
+        objetivo: { type: String, default: "" },
+        foco: { type: String, default: "" },
+        dica: { type: String, default: "" },
+        analise: { type: String, default: "" }
+    },
+
     treinoCustomizado: { type: String, default: "" },
     treinoIA: { type: String, default: "" },
     planoEscolhido: String,
