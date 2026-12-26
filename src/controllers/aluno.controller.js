@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { diaSP, extrairMlDaMeta, assinaturasDoAluno, servicoDoPush, enviarPushParaAparelhos, montarPayloadAgua } from "../services/lembreteAgua.service.js";
 import Aluno from '../controllers/Aluno.js';
 import Personal, { licencaAtiva } from '../controllers/Personal.js';
+import { alturaEmMetros } from '../services/calculosNutricionais.js';
 import obterRespostaReceitas from '../services/openai.service.js';
 import {
   guardarRascunho, publicarRascunho, descartarRascunho, alunoParaPainelAntigo,
@@ -243,7 +244,7 @@ export const matricularViaLinkIA = async (req, res) => {
       personalId: String(personalRef),
       nome, whatsapp: whats, objetivo: objetivo || 'Emagrecimento',
       statusTreino: 'Pendente', statusConta: 'Ativo', checkins: [],
-      genero, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, rotinaDia, restricoes, lesoes, peso, altura, idade
+      genero, nivel, diasTreino, horarioTreino, trabalhoInicio, trabalhoFim, rotinaDia, restricoes, lesoes, peso, altura: alturaEmMetros(altura) || undefined, idade
     });
     registrarAvaliacao(novoAluno);
     await novoAluno.save();
@@ -276,7 +277,7 @@ export const atualizarBiometria = async (req, res) => {
     const antes = fotoDaAvaliacao(aluno, aluno.resumoIA?.geradoEm || aluno.createdAt || new Date());
 
     aluno.peso = novosDados.peso !== undefined ? novosDados.peso : aluno.peso;
-    aluno.altura = novosDados.altura !== undefined ? novosDados.altura : aluno.altura;
+    aluno.altura = novosDados.altura !== undefined ? alturaEmMetros(novosDados.altura) || undefined : aluno.altura;
     aluno.idade = novosDados.idade !== undefined ? novosDados.idade : aluno.idade;
     aluno.objetivo = novosDados.meta || novosDados.objetivo || aluno.objetivo;
     aluno.nivel = novosDados.nivel || aluno.nivel;

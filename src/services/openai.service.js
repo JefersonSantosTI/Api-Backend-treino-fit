@@ -62,6 +62,15 @@ function estrategiaAlimentar(plano) {
 - Lanches práticos e saciantes: iogurte + fruta, ovos, frutas + castanhas, sanduíche de pão integral com peito de peru.
 ${comum}`;
   }
+  if (plano.ajusteObjetivo) {
+    return `ESTRATÉGIA (RECOMPOSIÇÃO CORPORAL — ganhar músculo sem superávit):
+- O aluno escolheu ganho de massa, mas nesta fase NÃO há superávit: siga exatamente as calorias da meta e não sugira comer mais para ganhar peso.
+- Proteína magra em TODAS as refeições (frango, peixe, atum, patinho, ovos/claras, iogurte, cottage).
+- Carboidrato concentrado antes e depois do treino (arroz, batata, mandioca, pão, banana, aveia), para treinar pesado e recuperar.
+- Volume e fibras: legumes em almoço e jantar, salada à vontade, feijão, frutas inteiras (nunca suco).
+- Gorduras boas só na medida da meta; evite somar alimentos muito calóricos (mel, manteiga, pão de queijo, porções grandes de castanhas).
+${comum}`;
+  }
   if (plano.objetivoAplicado === "hipertrofia") {
     return `ESTRATÉGIA (GANHO DE MASSA — superávit organizado):
 - Proteína em todas as refeições, incluindo a ceia (ovos, iogurte, cottage, leite) se houver ceia.
@@ -178,6 +187,7 @@ async function gerarPlanoParaPersonal(mensagens, perfil, plano) {
       formula: plano.formula,
       fatorAtividade: plano.fatorAtividade,
       estrategiaNutricional: plano.estrategia,
+      ajusteObjetivo: plano.ajusteObjetivo, // aviso ao aluno e ao personal (null = objetivo seguido como pedido)
       estrategiaTreino: treino.estrategia,
       calorias: plano.calorias,
       macros: { proteinas: plano.proteinas, carboidratos: plano.carboidratos, gorduras: plano.gorduras },
@@ -251,6 +261,7 @@ Você é uma inteligência artificial (não uma nutricionista registrada). Se pe
 
 ${blocoMetas(plano, refeicoes)}
 ${alertas.length ? `\nATENÇÃO (dados com ressalva):\n- ${alertas.join("\n- ")}\nMencione com delicadeza quando for relevante.` : ""}
+${plano.ajusteObjetivo ? `\nAJUSTE DO OBJETIVO: ${plano.ajusteObjetivo.texto}\nSe perguntarem sobre calorias, peso ou objetivo, explique isso com gentileza, sem julgar o corpo da pessoa.` : ""}
 
 FASE ATUAL DA CONVERSA: ${fase}
 ${fase === "ACOLHIMENTO"
@@ -309,7 +320,8 @@ ${blocoPerfil(perfil, plano)}`;
       ? `Perfeito, ${perfil.nome}! Montei seu cardápio para o treino às **${horarioTreino}**, dentro da sua meta de **${plano.calorias} kcal/dia**. 👇`
       : `Perfeito, ${perfil.nome}! Montei seu cardápio dentro da sua meta de **${plano.calorias} kcal/dia**. 👇`;
 
-    const texto = `${abertura}\n\n${formatarDietaMarkdown(dieta, plano, {
+    const ajuste = plano.ajusteObjetivo ? `\n\nℹ️ **${plano.ajusteObjetivo.titulo}.** ${plano.ajusteObjetivo.texto}` : "";
+    const texto = `${abertura}${ajuste}\n\n${formatarDietaMarkdown(dieta, plano, {
       favoritos: /obrigat|gosta de|favorit|prefer/i.test(String(perfil.restricoes)),
     })}\n\nSe quiser trocar algum alimento, é só me falar! 💪\n\n${RODAPE_PARCEIRO}`;
 

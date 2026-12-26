@@ -1,7 +1,7 @@
 import Usuario from "../controllers/Usuario.js";
 import { responderChatUsuario } from "../services/openai.service.js";
 import gerarDadosTreino from "../services/geradorTreinoIA.js";
-import { normalizarPerfil } from "../services/calculosNutricionais.js";
+import { normalizarPerfil, alturaEmMetros } from "../services/calculosNutricionais.js";
 import { montarPerfil, planoDoUsuario, vipAtivo } from "../services/perfilUsuario.js";
 
 const MAX_HISTORICO = 40; // mensagens guardadas no banco por usuário
@@ -50,7 +50,7 @@ export const perguntaReceita = async (req, res) => {
         if (perfilExtraido[campo]) camposPerfil[campo] = String(perfilExtraido[campo]).slice(0, 500);
       }
       for (const campo of ["peso", "altura", "idade"]) {
-        const n = Number(String(perfilExtraido[campo] ?? "").replace(",", "."));
+        const n = campo === "altura" ? alturaEmMetros(perfilExtraido[campo]) : Number(String(perfilExtraido[campo] ?? "").replace(",", "."));
         if (n > 0) camposPerfil[campo] = n;
       }
     }
@@ -137,7 +137,7 @@ export const obterDadosUsuario = async (req, res) => {
     return res.status(200).json({
       nome: usuario.nome || "Guerreiro",
       peso: usuario.peso || usuario.dadosBiometricos?.peso || 0,
-      altura: usuario.altura || usuario.dadosBiometricos?.altura || 0,
+      altura: alturaEmMetros(usuario.altura || usuario.dadosBiometricos?.altura) || 0, // cadastros antigos podem ter 160 (cm)
       idade: usuario.idade || usuario.dadosBiometricos?.idade || 25,
       meta: usuario.meta || usuario.dadosBiometricos?.meta || "Emagrecimento",
       genero: usuario.genero || "Masculino",
@@ -167,7 +167,7 @@ export const atualizarDadosOnboarding = async (req, res) => {
     const whatsappLimpo = limparWhats(whatsapp);
     if (!whatsappLimpo) return res.status(400).json({ erro: "WhatsApp obrigatório" });
 
-    const campos = { nome, peso: Number(peso), altura: Number(altura), idade: Number(idade), meta, WhatsApp: whatsappLimpo };
+    const campos = { nome, peso: Number(peso), altura: alturaEmMetros(altura), idade: Number(idade), meta, WhatsApp: whatsappLimpo };
     // ✅ Antes só nome/peso/altura/idade/meta eram salvos: o resto do quiz se perdia
     for (const campo of ["genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes", "lesoes"]) {
       if (req.body[campo] !== undefined) campos[campo] = String(req.body[campo] ?? "").slice(0, 500);
@@ -190,7 +190,7 @@ export const atualizarDadosOnboarding = async (req, res) => {
 const OBJETIVOS_VALIDOS = ["Emagrecimento", "Hipertrofia", "Manutenção"];
 const kg = (n) => `${Math.abs(n).toFixed(1).replace(".", ",")} kg`;
 
-function sugestaoDaReavaliacao({ meta, imc, variacao, primeira }) {
+function sugestaoDaReavaliacao({ meta, imc, variacao, primeira, recomposicao }) {
   const obj = /emagre/i.test(meta) ? "emagrecimento" : /hipertrof/i.test(meta) ? "hipertrofia" : "manutencao";
   if (obj === "emagrecimento" && imc < 25) {
     return `🎉 Você chegou ao peso saudável (IMC ${imc.toFixed(1).replace(".", ",")}). Que tal mudar o objetivo para Manutenção ou Hipertrofia e focar em ganhar músculo?`;
@@ -200,6 +200,11 @@ function sugestaoDaReavaliacao({ meta, imc, variacao, primeira }) {
     if (variacao <= -0.3) return `🔥 Você perdeu ${kg(variacao)} desde a última avaliação. As calorias foram recalculadas para o novo peso. Continue assim!`;
     if (variacao >= 0.3) return `⚠️ O peso subiu ${kg(variacao)} desde a última avaliação. A meta foi recalculada: siga o cardápio novo, marque a água todo dia e mantenha os treinos.`;
     return "⚖️ O peso ficou estável. A meta foi recalculada; capriche na constância do cardápio e dos treinos nas próximas semanas.";
+  }
+  if (obj === "hipertrofia" && recomposicao) {
+    if (variacao >= 0.3) return `⚠️ O peso subiu ${kg(variacao)} desde a última avaliação. Nesta fase de recomposição, a ideia é o peso ficar estável ou cair devagar enquanto a força aumenta. Siga as calorias do plano.`;
+    if (variacao <= -0.3) return `💪 Você perdeu ${kg(variacao)} desde a última avaliação, como esperado na recomposição. Mantenha a proteína e a progressão de carga para preservar e ganhar músculo.`;
+    return "💪 O peso ficou estável, o que é normal na recomposição: dá para perder gordura e ganhar músculo ao mesmo tempo. Acompanhe também as cargas e as medidas.";
   }
   if (obj === "hipertrofia") {
     if (variacao >= 0.3) return `💪 Você ganhou ${kg(variacao)} desde a última avaliação. Treino e calorias foram atualizados para continuar evoluindo.`;
@@ -250,7 +255,7 @@ export const reavaliarUsuario = async (req, res) => {
       depois: { peso, meta: atualizado.meta, calorias: planoDepois?.calorias, aguaLitros: planoDepois?.aguaLitros },
       variacao,
       sugestao: sugestaoDaReavaliacao({
-        meta: atualizado.meta, variacao, primeira: !historico.length,
+        meta: atualizado.meta, variacao, primeira: !historico.length, recomposicao: Boolean(planoDepois?.ajusteObjetivo),
         imc: perfilNovo.peso / (perfilNovo.altura * perfilNovo.altura),
       }),
       plano: planoDepois,
