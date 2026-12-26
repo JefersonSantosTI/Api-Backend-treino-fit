@@ -114,15 +114,23 @@ export const ENFASES = {
 
 const MAX_EXERCICIOS = 7;
 const MAX_SERIES_GRUPO = 20; // por semana
+
+// Aluna avançada que treina 6 dias: glúteo também no dia de quadríceps e mais volume por músculo.
+// É 1 exercício só, porque a sexta já é de glúteo (recuperação).
+const MAX_SERIES_AVANCADA = 24;
+const SABADO_AVANCADA = d("Quadríceps, Glúteos e Superiores leves", { "Quadríceps": 2, "Glúteos": 1, Costas: 1, Ombros: 1, "Tríceps": 1 });
+const ehAvancada6Dias = (genero, dias, nivel) => genero === "Feminino" && dias.length === 6 && /avan/i.test(nivel);
 const seriesPorNivel = (nivel) => (/inici/i.test(nivel) ? { min: 2, base: 3, max: 3 } : /avan/i.test(nivel) ? { min: 2, base: 4, max: 5 } : { min: 2, base: 3, max: 4 });
 
 // Divisão da semana já com core e finalizador, conforme a estratégia (emagrecimento, bulking...)
-export function montarPlanoSemanal(genero, dias, estrategia, permitidos) {
+export function montarPlanoSemanal(genero, dias, estrategia, permitidos, nivel = "") {
   const enfase = ENFASES[genero] || ENFASES["Não informado"];
   const temMetabolico = !estrategia.semMetabolico && permitidos.some((e) => BIBLIOTECA.metabolico.includes(e));
   // Performance: metabólico só em parte das sessões. Emagrecimento e recomposição: em todas.
   const metabolicoTodoDia = /EMAGRECIMENTO|RECOMPOSI/.test(estrategia.caso);
-  const semana = enfase.divisao[dias.length].map((modelo, i) => {
+  const avancada = ehAvancada6Dias(genero, dias, nivel);
+  const divisao = avancada ? [...enfase.divisao[6].slice(0, 5), SABADO_AVANCADA] : enfase.divisao[dias.length];
+  const semana = divisao.map((modelo, i) => {
     const grupos = { ...modelo.grupos };
     const total = () => Object.values(grupos).reduce((a, b) => a + b, 0);
     const metabolico = temMetabolico && (metabolicoTodoDia || i % 2 === 0);
@@ -130,7 +138,7 @@ export function montarPlanoSemanal(genero, dias, estrategia, permitidos) {
     if (metabolico) grupos["Metabólico"] = 1;
     return { dia: dias[i], foco: metabolico && metabolicoTodoDia ? `${modelo.foco} + Finisher` : modelo.foco, grupos };
   });
-  return { genero, semana, minimos: enfase.minimos, inferior: enfase.inferior, texto: enfase.texto };
+  return { genero, semana, minimos: enfase.minimos, inferior: enfase.inferior, texto: enfase.texto, maxSeriesGrupo: avancada ? MAX_SERIES_AVANCADA : MAX_SERIES_GRUPO };
 }
 
 export function textoDoPlano(plano, permitidos) {
@@ -181,14 +189,14 @@ export function contarSeries(semana = []) {
 }
 
 // Soma ou tira 1 série por vez até a semana cair na faixa do gênero
-function acertarSeries(semana, faixa, nivel) {
+function acertarSeries(semana, faixa, nivel, maxGrupo = MAX_SERIES_GRUPO) {
   const { min, max } = seriesPorNivel(nivel);
   const todos = semana.flatMap((s) => s.exercicios).filter((e) => regiao(e.nome));
   for (const e of todos) e.series = Math.min(Math.max(Math.round(Number(e.series)) || 3, min), max);
 
   for (const lista of Object.values(GRUPOS_TREINO)) {
     const doGrupo = todos.filter((e) => lista.includes(e.nome));
-    while (doGrupo.reduce((t, e) => t + e.series, 0) > MAX_SERIES_GRUPO) {
+    while (doGrupo.reduce((t, e) => t + e.series, 0) > maxGrupo) {
       const maior = doGrupo.reduce((a, b) => (b.series > a.series ? b : a));
       if (maior.series <= min) break;
       maior.series--;
@@ -199,7 +207,7 @@ function acertarSeries(semana, faixa, nivel) {
     const { fatiaInferior, porGrupo } = contarSeries(semana);
     if (fatiaInferior >= faixa.min && fatiaInferior <= faixa.max) break;
     const sobe = fatiaInferior < faixa.min ? "inferior" : "superior";
-    const podeSubir = todos.filter((e) => regiao(e.nome) === sobe && e.series < max && porGrupo[GRUPO_DE[e.nome]] < MAX_SERIES_GRUPO);
+    const podeSubir = todos.filter((e) => regiao(e.nome) === sobe && e.series < max && porGrupo[GRUPO_DE[e.nome]] < maxGrupo);
     const podeDescer = todos.filter((e) => regiao(e.nome) && regiao(e.nome) !== sobe && e.series > min);
     if (podeSubir.length) podeSubir.reduce((a, b) => (b.series < a.series ? b : a)).series++;
     else if (podeDescer.length) podeDescer.reduce((a, b) => (b.series > a.series ? b : a)).series--;
@@ -241,7 +249,7 @@ export function aplicarEnfase(treinoSemanal, plano, { permitidos, nivel = "", ob
     return { dia: modelo.dia, foco: modelo.foco, exercicios: escolhidos.sort((a, b) => ordem(a) - ordem(b)) };
   });
 
-  acertarSeries(semana, plano.inferior, nivel);
+  acertarSeries(semana, plano.inferior, nivel, plano.maxSeriesGrupo);
   return semana;
 }
 
