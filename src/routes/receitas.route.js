@@ -23,6 +23,7 @@ import {
   registrarAguaUsuario,
   testarLembreteUsuario
 } from '../controllers/aguaUsuario.controller.js';
+import { obterRadarIA } from '../controllers/radarIA.controller.js';
 import verificarWebhookKiwify from '../middlewares/verificarWebhookKiwify.js';
 
 const router = express.Router();
@@ -42,6 +43,9 @@ router.get('/usuarios/:whatsapp/agua', exigirVip, obterAguaUsuario);
 router.put('/usuarios/:whatsapp/agua', exigirVip, configurarLembreteUsuario);
 router.post('/usuarios/:whatsapp/agua/bebi', exigirVip, registrarAguaUsuario);
 router.post('/usuarios/:whatsapp/agua/teste', exigirVip, testarLembreteUsuario);
+
+// ✨ Radar da IA: uma análise por dia (🔒 o controller barra o plano grátis ou vencido)
+router.get('/usuarios/:whatsapp/radar', obterRadarIA);
 
 // 💧 Contador de água do aluno do personal ("✅ Bebi" no app e na notificação)
 router.get('/aluno/:id/agua/hoje', obterAguaHoje);
