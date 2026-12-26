@@ -2,6 +2,8 @@ import "dotenv/config"; // carrega o .env ANTES de ler as chaves (imports ESM ro
 import cron from "node-cron";
 import webpush from "web-push";
 import Aluno from "../controllers/Aluno.js";
+import Usuario from "../controllers/Usuario.js";
+import { metaAguaDoUsuario } from "./perfilUsuario.js";
 
 // =========================================================
 // LEMBRETE DE ÁGUA (Web Push)
@@ -110,13 +112,13 @@ export function servicoDoPush(endpoint = "") {
   try { return new URL(endpoint).host; } catch { return "desconhecido"; }
 }
 
-async function removerAssinatura(alunoId, endpoint) {
-  await Aluno.updateOne({ _id: alunoId }, { $pull: { "lembreteAgua.pushSubscriptions": { endpoint } } });
-  await Aluno.updateOne({ _id: alunoId, "lembreteAgua.pushSubscription.endpoint": endpoint }, { $set: { "lembreteAgua.pushSubscription": null } });
+async function removerAssinatura(Modelo, alunoId, endpoint) {
+  await Modelo.updateOne({ _id: alunoId }, { $pull: { "lembreteAgua.pushSubscriptions": { endpoint } } });
+  await Modelo.updateOne({ _id: alunoId, "lembreteAgua.pushSubscription.endpoint": endpoint }, { $set: { "lembreteAgua.pushSubscription": null } });
 }
 
 // Envia para cada aparelho e devolve o resultado de cada um (usado no cron e na rota de teste)
-export async function enviarPushParaAparelhos(aluno, payload) {
+export async function enviarPushParaAparelhos(aluno, payload, Modelo = Aluno) {
   const assinaturas = assinaturasDoAluno(aluno.lembreteAgua);
   const resultados = [];
   for (const sub of assinaturas) {
@@ -128,7 +130,7 @@ export async function enviarPushParaAparelhos(aluno, payload) {
     } catch (err) {
       // 404/410 = assinatura não existe mais. 401/403 = criada com chaves VAPID antigas.
       if ([401, 403, 404, 410].includes(err.statusCode)) {
-        await removerAssinatura(aluno._id, sub.endpoint);
+        await removerAssinatura(Modelo, aluno._id, sub.endpoint);
         resultados.push({ servico, status: err.statusCode, resultado: "expirada" });
       } else {
         resultados.push({ servico, status: err.statusCode || 0, resultado: "erro", detalhe: String(err.body || err.message).slice(0, 200) });
@@ -138,25 +140,48 @@ export async function enviarPushParaAparelhos(aluno, payload) {
   return resultados;
 }
 
-export function montarPayloadAgua(aluno, { ml, texto, base }) {
+// Quem recebe o lembrete. As regras de horário, meta e envio são as mesmas para os dois.
+export const PUBLICO_ALUNO = {
+  nome: "alunos",
+  Modelo: Aluno,
+  filtro: () => ({ statusConta: "Ativo" }),
+  campos: "nome metaAgua lembreteAgua aguaHoje",
+  meta: (aluno) => aluno.metaAgua,
+  url: "/pro",
+  caminhoBebi: (aluno) => `/api/aluno/${aluno._id}/agua/bebi`,
+};
+
+// 🔒 Usuário comum: só com o plano pago em dia. Se o plano vencer, os avisos param
+// sozinhos; se a pessoa renovar, voltam com os mesmos horários.
+export const PUBLICO_USUARIO = {
+  nome: "usuários VIP",
+  Modelo: Usuario,
+  filtro: (agora) => ({ pago: true, $and: [{ $or: [{ expiraEm: null }, { expiraEm: { $gt: agora } }] }] }),
+  campos: "-historico -treinoCustomizado -treinoIA +lembreteAgua.pushSubscriptions",
+  meta: metaAguaDoUsuario,
+  url: "/",
+  caminhoBebi: (usuario) => `/api/usuarios/${usuario.WhatsApp}/agua/bebi`,
+};
+
+export function montarPayloadAgua(aluno, { ml, texto, base, publico = PUBLICO_ALUNO }) {
   return JSON.stringify({
     title: "💧 Hora da água",
     body: texto,
     icon: "/logo192.png",
     tag: "lembrete-agua",
-    url: "/pro", // ✅ abre o app PRO (aluno), não o app do usuário comum
+    url: publico.url, // ✅ aluno abre o app PRO; usuário comum abre o app dele
     ml,
     // Botão "✅ Bebi" (Android/PC). No iPhone o aluno toca na notificação e marca no app.
-    bebiUrl: base ? `${base}/api/aluno/${aluno._id}/agua/bebi` : "",
+    bebiUrl: base ? `${base}${publico.caminhoBebi(aluno)}` : "",
   });
 }
 
 const mesmaHora = (a, b) => a && b && Math.abs(new Date(a) - new Date(b)) < 55 * 60 * 1000;
 
-async function enviarParaAluno(aluno, agora, hora) {
+async function enviarParaAluno(aluno, agora, hora, publico) {
   const cfg = aluno.lembreteAgua;
   const primeiroNome = String(aluno.nome || "").split(" ")[0] || "atleta";
-  const meta = extrairMlDaMeta(aluno.metaAgua);
+  const meta = extrairMlDaMeta(publico.meta(aluno));
   const bebido = aluno.aguaHoje?.data === diaSP(agora) ? aluno.aguaHoje.ml || 0 : 0;
   const { ml, falta } = planoDoAviso(meta, bebido, cfg, hora);
   if (!ml) {
@@ -168,10 +193,10 @@ async function enviarParaAluno(aluno, agora, hora) {
   const texto = MENSAGENS[hora % MENSAGENS.length](primeiroNome, ml) + restante;
   const base = (process.env.API_PUBLIC_URL || cfg.apiBase || "").replace(/\/+$/, "");
 
-  const payload = montarPayloadAgua(aluno, { ml, texto, base });
+  const payload = montarPayloadAgua(aluno, { ml, texto, base, publico });
 
   try {
-    const resultados = await enviarPushParaAparelhos(aluno, payload);
+    const resultados = await enviarPushParaAparelhos(aluno, payload, publico.Modelo);
     // Log por aluno: um item por aparelho (serviço de push + código de resposta)
     const detalhe = resultados.map((r) => `${r.servico}=${r.status}${r.resultado === "ok" ? "" : ` (${r.resultado})`}`).join(", ") || "nenhum aparelho";
     console.log(`   💧 [Água ${hora}h] ${aluno.nome} (${aluno._id}) pediu ${ml}ml | bebido ${bebido}/${meta}ml | aparelhos: ${detalhe}`);
@@ -179,7 +204,7 @@ async function enviarParaAluno(aluno, agora, hora) {
       console.error(`❌ [Água] Falha no push para ${aluno.nome} (${r.servico}): ${r.status} ${r.detalhe || ""}`));
 
     if (resultados.some((r) => r.resultado === "ok")) {
-      await Aluno.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.ultimoEnvio": agora } });
+      await publico.Modelo.updateOne({ _id: aluno._id }, { $set: { "lembreteAgua.ultimoEnvio": agora } });
       return "ok";
     }
     if (resultados.length && resultados.every((r) => r.resultado === "expirada")) {
@@ -200,27 +225,36 @@ export async function processarLembretesDeAgua() {
   rodando = true;
   const agora = new Date();
   const hora = horaLocalSP(agora);
-
   try {
-    const alunos = await Aluno.find({
-      statusConta: "Ativo",
+    await processarPublico(PUBLICO_ALUNO, agora, hora);
+    await processarPublico(PUBLICO_USUARIO, agora, hora);
+  } finally {
+    rodando = false;
+  }
+}
+
+async function processarPublico(publico, agora, hora) {
+  const { Modelo } = publico;
+  try {
+    const alunos = await Modelo.find({
+      ...publico.filtro(agora),
       "lembreteAgua.ativo": true,
       $or: [
         { "lembreteAgua.pushSubscription": { $ne: null } },
         { "lembreteAgua.pushSubscriptions.0": { $exists: true } },
       ],
-    }).select("nome metaAgua lembreteAgua aguaHoje").lean();
+    }).select(publico.campos).lean();
 
     // Desliga quem escolheu "Apenas Hoje"/"Mensal" e já passou do prazo
     const expirados = alunos.filter((a) => lembreteExpirou(a.lembreteAgua, agora));
     if (expirados.length) {
-      await Aluno.updateMany({ _id: { $in: expirados.map((a) => a._id) } }, { $set: { "lembreteAgua.ativo": false } });
+      await Modelo.updateMany({ _id: { $in: expirados.map((a) => a._id) } }, { $set: { "lembreteAgua.ativo": false } });
       console.log(`⏹️ [Água] Lembretes encerrados pelo prazo escolhido: ${expirados.length}`);
     }
     // Quem ativou antes desta versão (sem data) começa a contar a partir de agora
     const semData = alunos.filter((a) => !a.lembreteAgua.ativadoEm && ["Diário", "Mensal"].includes(a.lembreteAgua.tipoFrequencia));
     if (semData.length) {
-      await Aluno.updateMany({ _id: { $in: semData.map((a) => a._id) } }, { $set: { "lembreteAgua.ativadoEm": agora } });
+      await Modelo.updateMany({ _id: { $in: semData.map((a) => a._id) } }, { $set: { "lembreteAgua.ativadoEm": agora } });
     }
     const ativos = alunos.filter((a) => !expirados.includes(a));
 
@@ -231,17 +265,15 @@ export async function processarLembretesDeAgua() {
     // Envia em lotes de 50 para não travar o servidor
     const resumo = { ok: 0, expirada: 0, erro: 0, meta_batida: 0 };
     for (let i = 0; i < alvos.length; i += 50) {
-      const lote = await Promise.allSettled(alvos.slice(i, i + 50).map((a) => enviarParaAluno(a, agora, hora)));
+      const lote = await Promise.allSettled(alvos.slice(i, i + 50).map((a) => enviarParaAluno(a, agora, hora, publico)));
       lote.forEach((r) => (resumo[r.status === "fulfilled" ? r.value : "erro"] += 1));
     }
 
     if (alvos.length || MODO_TESTE) {
-      console.log(`💧 [Água ${hora}h${MODO_TESTE ? " TESTE" : ""}] candidatos: ${alunos.length} | enviados: ${resumo.ok} | meta já batida: ${resumo.meta_batida} | expirados: ${resumo.expirada} | erros: ${resumo.erro}`);
+      console.log(`💧 [Água ${hora}h${MODO_TESTE ? " TESTE" : ""}] ${publico.nome} | candidatos: ${alunos.length} | enviados: ${resumo.ok} | meta já batida: ${resumo.meta_batida} | expirados: ${resumo.expirada} | erros: ${resumo.erro}`);
     }
   } catch (error) {
-    console.error("❌ [Água] Erro no processamento:", error.message);
-  } finally {
-    rodando = false;
+    console.error(`❌ [Água] Erro no processamento (${publico.nome}):`, error.message);
   }
 }
 
