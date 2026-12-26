@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ALIMENTOS, CONFIG, alturaEmMetros, normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes,
   ajustarPorcoes, incluirAzeiteDoPreparo, prepararDieta, validarDieta, totaisPorOpcao, limparExtras,
+  limitesDaPorcao, alimentosDisponiveis, criarSchemaDieta, combinacaoEstranha,
 } from "../src/services/calculosNutricionais.js";
 
 const planoDe = (d) => calcularPlanoEnergetico(normalizarPerfil({ meta: "Emagrecimento", idade: 35, diasTreino: "5", ...d }));
@@ -77,6 +78,7 @@ test("as 3 opções fecham com a meta mesmo quando a IA erra as gramas em até 6
         for (const t of totaisPorOpcao(dieta)) assert.ok(Math.abs(t.kcal - plano.calorias) / plano.calorias <= CONFIG.toleranciaDia, JSON.stringify({ d, horarioTreino, erro, t, meta: plano.calorias }));
         for (const r of dieta.refeicoes) for (const o of r.opcoes) for (const it of o.itens) {
           assert.ok(it.gramas <= (ALIMENTOS[it.alimento].max || 400), `${it.alimento} ${it.gramas}g`);
+          assert.ok(it.gramas >= limitesDaPorcao(it.alimento).min, `${it.alimento} ${it.gramas}g`);
         }
         assert.deepEqual(validarDieta(dieta, plano, metas).filter((e) => /kcal|proteína dá|gordura dá/.test(e)), []);
       }
@@ -142,4 +144,86 @@ test("altura em metros ou centímetros dá o mesmo resultado", () => {
   const base = { genero: "Feminino", peso: 68, diasTreino: "6" };
   assert.deepEqual(hiper({ ...base, altura: 160 }), hiper({ ...base, altura: 1.6 }));
   assert.ok(Number.isNaN(alturaEmMetros("")));
+});
+
+// ---- Porções reais, alimentos comuns e pós-treino ----
+const umaRefeicao = (nome, meta, lista, restricoes) => {
+  const metas = [{ nome, ...meta }];
+  const itensDe = Array.from({ length: lista.length / 2 }, (_, i) => ({ alimento: lista[i * 2], gramas: lista[i * 2 + 1] }));
+  return prepararDieta(ajustarPorcoes({ refeicoes: [{ nome, opcoes: [{ itens: itensDe }] }] }, metas, restricoes), metas).refeicoes[0].opcoes[0];
+};
+
+test("toda porção mínima cabe na máxima e o mínimo de fruta é de verdade", () => {
+  for (const [nome, a] of Object.entries(ALIMENTOS)) {
+    const { min, max, passo } = limitesDaPorcao(nome);
+    assert.ok(min <= max && min % passo === 0 && max % passo === 0 && max <= (a.max || 400), nome);
+    if (a.grupo === "Frutas" && nome !== "Abacate") assert.ok(min >= 70, nome);
+  }
+});
+
+test("15g de uva, 20g de abacaxi e 15g de abacate viram porção real ou saem da refeição", () => {
+  for (const [fruta, gramas] of [["Uva", 15], ["Abacaxi", 20], ["Abacate", 15]]) for (const kcal of [180, 250, 350]) {
+    const o = umaRefeicao("Lanche da tarde", { kcal, proteinas: 15, gorduras: 8 }, ["Iogurte natural desnatado", 170, "Aveia em flocos", 30, "Castanha de caju", 10, fruta, gramas]);
+    for (const it of o.itens) assert.ok(it.gramas >= limitesDaPorcao(it.alimento).min, o.descricao);
+    assert.ok(Math.abs(o.kcal - kcal) <= 35, `${o.descricao} ${o.kcal}`);
+  }
+  const repetida = umaRefeicao("Lanche da tarde", { kcal: 200, proteinas: 10, gorduras: 3 }, ["Uva", 40, "Iogurte natural desnatado", 170, "Uva", 40]);
+  assert.equal(repetida.itens.filter((it) => it.alimento === "Uva").length, 1);
+});
+
+test("medida caseira na descrição", () => {
+  const d = (alimento, gramas) => prepararDieta({ refeicoes: [{ nome: "Lanche", opcoes: [{ itens: [{ alimento, gramas }] }] }] }).refeicoes[0].opcoes[0].descricao;
+  assert.equal(d("Uva", 80), "½ xícara de uva (80g)");
+  assert.equal(d("Morango", 225), "1½ xícaras de morango (225g)");
+  assert.equal(d("Abacate", 60), "2 colheres de sopa de abacate (60g)");
+  assert.equal(d("Leite desnatado", 200), "1 copo de leite desnatado (200ml)");
+  assert.equal(d("Arroz branco cozido", 120), "120g de arroz branco cozido");
+});
+
+test("fígado, sardinha e tofu só entram quando a pessoa pede", () => {
+  const tem = (r, o = "") => alimentosDisponiveis(r, o).filter((n) => ALIMENTOS[n].raro).map((n) => n.split(" ")[0]);
+  for (const r of ["", "Nenhuma", "Sem lactose", "Não gosto de fígado", "gordura no fígado", "Esteatose hepática, problema no fígado", "Alergia a camarão, sardinha", "sardinha", "não quero camarão, sardinha"]) assert.deepEqual(tem(r), [], r);
+  assert.deepEqual(tem("Gosto de sardinha"), ["Sardinha"]);
+  assert.deepEqual(tem("Alimentos OBRIGATÓRIOS na dieta: Frango, Fígado."), ["Fígado"]);
+  assert.deepEqual(tem("Não gosto de frango, prefiro sardinha"), ["Sardinha"]);
+  assert.deepEqual(tem("", "quero sardinha no almoço"), ["Sardinha"]);
+  assert.deepEqual(tem("", "sardinha"), ["Sardinha"]);
+  assert.deepEqual(tem("", "sem peixe e sem sardinha"), []);
+  assert.deepEqual(tem("Vegano"), ["Tofu"]);
+  const nomes = criarSchemaDieta([{}], alimentosDisponiveis("")).$defs.opcao.properties.itens.items.properties.alimento.enum;
+  assert.ok(!nomes.some((n) => /Fígado|Sardinha/.test(n)) && nomes.includes("Peito de frango grelhado"));
+});
+
+test("pós-treino: 20g ou mais de proteína nas 3 opções, sem mudar o total do dia", () => {
+  const FRACAS = [ // cardápios com pouca proteína, como a ceia de 16g
+    ["Iogurte natural desnatado", 170, "Banana prata", 70, "Aveia em flocos", 30],
+    ["Pão de forma integral", 50, "Queijo minas frescal", 30, "Maçã", 130],
+    ["Leite desnatado", 200, "Uva", 15, "Pasta de amendoim", 10],
+  ];
+  for (const d of [{ ...mulher, peso: 50 }, mulher, { ...mulher, meta: "Hipertrofia" }, { genero: "Masculino", peso: 95, altura: 1.75 }])
+    for (const horarioTreino of ["06:00", "12:00", "18:00", "19:30", "21:00"]) {
+      const plano = planoDe(d), metas = distribuirRefeicoes(plano, horarioTreino);
+      const soma = (campo) => metas.reduce((t, m) => t + m[campo], 0);
+      assert.ok(Math.abs(soma("proteinas") - plano.proteinas) <= 3 && Math.abs(soma("kcal") - plano.calorias) <= 30, JSON.stringify(metas));
+      const pos = metas.findIndex((m) => m.papel === "pos");
+      assert.ok(metas[pos].proteinas >= 25 && metas[pos].proteinaMinima >= 20);
+      const daIA = { refeicoes: metas.map((m) => ({ nome: m.nome, opcoes: (/Almoço|Jantar/.test(m.nome) ? PRINCIPAL : FRACAS).map((l) => ({ itens: itens(l, 1) })) })) };
+      const dieta = prepararDieta(ajustarPorcoes(daIA, metas), metas);
+      for (const o of dieta.refeicoes[pos].opcoes) {
+        assert.ok(o.proteinas >= metas[pos].proteinaMinima, `${metas[pos].nome}: ${o.descricao} P${o.proteinas}`);
+        assert.equal(combinacaoEstranha(metas[pos].nome, o), null, o.descricao);
+      }
+      assert.deepEqual(validarDieta(dieta, plano, metas).filter((e) => /pós-treino precisa|pequena demais/.test(e)), []);
+    }
+});
+
+test("o reforço do pós-treino respeita as restrições", () => {
+  const meta = { kcal: 260, proteinas: 25, gorduras: 6, proteinaMinima: 20 };
+  const fraca = ["Pão de forma integral", 50, "Banana prata", 70];
+  const nomes = (r) => umaRefeicao("Ceia (Pós-treino)", meta, fraca, r).itens.map((it) => it.alimento).join("|");
+  assert.match(nomes(""), /Frango|Ovo|Atum|cottage/);
+  assert.doesNotMatch(nomes("Vegano"), /Frango|Ovo|Atum|cottage|Iogurte/);
+  assert.doesNotMatch(nomes("Vegetariano, sem lactose"), /Frango|Atum|cottage|Iogurte/);
+  assert.doesNotMatch(nomes("Alergia a camarão, frango e ovo"), /Frango|Ovo/);
+  assert.match(nomes("Sem lactose Alimentos OBRIGATÓRIOS na dieta: Frango, Arroz."), /Frango|Ovo|Atum/);
 });
