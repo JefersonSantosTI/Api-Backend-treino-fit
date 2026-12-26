@@ -182,12 +182,17 @@ function ajusteDaHipertrofia(p, objetivo, imc, gorduraOk) {
 function explicarAjuste(ajuste, { meta, imc, get, calorias, proteinas }) {
   const imcBR = imc.toFixed(1).replace(".", ",");
   const abaixo = arred(get - calorias, 10);
-  const inicio = `O objetivo ${meta} continua no cadastro.`;
+  const inicio = `O objetivo continua sendo ${meta}.`;
   const texto = ajuste.faixa === "manutencao"
-    ? `${inicio} O IMC é ${imcBR}, mas o percentual de gordura está em uma faixa normal, então as calorias ficam perto do gasto diário (${calorias} kcal), com ${proteinas} g de proteína e treino de força, para ganhar músculo sem acumular gordura.`
-    : `${inicio} Como o IMC está em ${imcBR}, esta fase é de recomposição corporal: ${abaixo >= 50 ? `cerca de ${abaixo} kcal abaixo do gasto diário` : "calorias perto do gasto diário"}, ${proteinas} g de proteína e treino de força, para perder gordura e construir músculo ao mesmo tempo. Quando a gordura baixar, as calorias sobem para o ganho de massa.`;
+    ? `${inicio} O IMC é ${imcBR}, mas a gordura corporal está em uma faixa normal. Por isso, as calorias ficam perto do gasto diário, com ${proteinas} g de proteína e treino de força, para ganhar músculo sem acumular gordura.`
+    : `${inicio} Com IMC ${imcBR}, o foco agora é perder gordura e ganhar músculo ao mesmo tempo: ${abaixo >= 50 ? `cerca de ${abaixo} kcal por dia abaixo do gasto` : "calorias perto do gasto diário"}, ${proteinas} g de proteína e treino de força.`;
   return { titulo: "Plano ajustado: recomposição corporal", faixa: ajuste.faixa, texto };
 }
+
+// Aluno de personal: o aviso lembra quem acompanha (o usuário comum do app não tem personal)
+export const ajusteComPersonal = (ajuste) => (ajuste
+  ? { ...ajuste, texto: `${ajuste.texto} O personal acompanha o peso e as dobras e ajusta o plano conforme a evolução.` }
+  : null);
 
 export function calcularPlanoEnergetico(p) {
   const alertas = [];
@@ -1198,6 +1203,10 @@ export function validarNutrientesPorGenero(dieta, perfil) {
   }
   return erros;
 }
+
+// O azeite tem quantidade certa no plano: quem fala dele é só a dica fixa do sistema.
+// Uma dica da IA como "use azeite para finalizar" somaria calorias fora da conta.
+export const dicasSemAzeite = (dicas = []) => dicas.filter((d) => !/azeite|\boleos?\b/.test(semAcento(d)));
 
 // Dica fixa por gênero (não depende da IA). Referências diárias: DRI/IOM.
 export function dicaPorGenero(perfil) {
