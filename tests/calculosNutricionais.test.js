@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ALIMENTOS, CONFIG, normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes,
-  ajustarPorcoes, prepararDieta, validarDieta, totaisPorOpcao, limparExtras,
+  ajustarPorcoes, incluirAzeiteDoPreparo, prepararDieta, validarDieta, totaisPorOpcao, limparExtras,
 } from "../src/services/calculosNutricionais.js";
 
 const planoDe = (d) => calcularPlanoEnergetico(normalizarPerfil({ meta: "Emagrecimento", idade: 35, diasTreino: "5", ...d }));
@@ -18,6 +18,7 @@ test("emagrecimento: déficit entre 15% e 25%, acima do piso, e macros fecham co
               const p = planoDe({ genero, peso, altura, idade, diasTreino, percentualGordura });
               const quem = JSON.stringify({ genero, peso, altura, idade, diasTreino, percentualGordura, p });
               assert.ok(Math.abs(p.proteinas * 4 + p.carboidratos * 4 + p.gorduras * 9 - p.calorias) <= 5, quem);
+              assert.ok((p.gorduras * 9) / p.calorias >= 0.19, quem);
               if (p.objetivoAplicado !== "emagrecimento") continue;
               assert.ok(p.calorias >= Math.min(CONFIG.pisoKcal[genero], p.get) - 10, quem);
               const deficit = (p.get - p.calorias) / p.get;
@@ -54,9 +55,9 @@ const PRINCIPAL = [
   ["Macarrão cozido", 150, "Tilápia grelhada", 150, "Abobrinha refogada", 100],
 ];
 const LANCHE = [
-  ["Iogurte natural desnatado", 170, "Banana prata", 70, "Aveia em flocos", 30],
+  ["Iogurte natural desnatado", 170, "Banana prata", 70, "Aveia em flocos", 30, "Castanha de caju", 15],
   ["Pão de forma integral", 50, "Ovo cozido ou mexido", 100, "Maçã", 130],
-  ["Tapioca (goma hidratada)", 60, "Frango desfiado (peito cozido)", 80],
+  ["Tapioca (goma hidratada)", 60, "Frango desfiado (peito cozido)", 80, "Abacate", 80],
 ];
 const itens = (l, f) => Array.from({ length: l.length / 2 }, (_, i) => ({ alimento: l[i * 2], gramas: Math.round(l[i * 2 + 1] * f) }));
 
@@ -71,14 +72,28 @@ test("as 3 opções fecham com a meta mesmo quando a IA erra as gramas em até 6
           dicas: [],
         };
         const copia = structuredClone(daIA);
-        const dieta = prepararDieta(ajustarPorcoes(daIA, metas), metas);
+        const dieta = prepararDieta(ajustarPorcoes(incluirAzeiteDoPreparo(daIA, metas), metas), metas);
         assert.deepEqual(daIA, copia, "não pode alterar a resposta recebida");
         for (const t of totaisPorOpcao(dieta)) assert.ok(Math.abs(t.kcal - plano.calorias) / plano.calorias <= CONFIG.toleranciaDia, JSON.stringify({ d, horarioTreino, erro, t, meta: plano.calorias }));
         for (const r of dieta.refeicoes) for (const o of r.opcoes) for (const it of o.itens) {
           assert.ok(it.gramas <= (ALIMENTOS[it.alimento].max || 400), `${it.alimento} ${it.gramas}g`);
         }
-        assert.deepEqual(validarDieta(dieta, plano, metas).filter((e) => /kcal|proteína dá/.test(e)), []);
+        assert.deepEqual(validarDieta(dieta, plano, metas).filter((e) => /kcal|proteína dá|gordura dá/.test(e)), []);
       }
+});
+
+test("azeite do preparo entra em todo almoço e jantar e é contado nas calorias", () => {
+  const plano = planoDe(mulher);
+  const metas = distribuirRefeicoes(plano, "19:00");
+  const daIA = { refeicoes: metas.map((m) => ({ nome: m.nome, opcoes: PRINCIPAL.map((l) => ({ itens: itens(l, 1) })) })) };
+  const dieta = prepararDieta(ajustarPorcoes(incluirAzeiteDoPreparo(daIA, metas, "Gosta de azeite"), metas), metas);
+  for (const r of dieta.refeicoes.filter((x) => /Almoço|Jantar/.test(x.nome))) for (const o of r.opcoes) {
+    assert.equal(o.itens.filter((it) => it.alimento === "Azeite de oliva").length, 1);
+    assert.match(o.descricao, /colher(es)? de chá de azeite/);
+    const semAzeite = o.itens.filter((it) => it.alimento !== "Azeite de oliva").reduce((t, it) => t + (ALIMENTOS[it.alimento].kcal * it.gramas) / 100, 0);
+    assert.ok(o.kcal - semAzeite >= 43);
+  }
+  assert.equal(incluirAzeiteDoPreparo(daIA, metas, "Alergia a azeite"), daIA);
 });
 
 test("extras sem caloria não escondem calorias", () => {
