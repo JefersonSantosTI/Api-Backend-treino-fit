@@ -17,7 +17,7 @@ const usuarioSchema = new mongoose.Schema({
     peso: { type: Number, default: 0 },
     altura: { type: Number, default: 0 },
     idade: { type: Number, default: 25 },
-    genero: { type: String, default: "Masculino" },
+    genero: { type: String, default: "" }, // vazio = não informado (treino equilibrado + aviso)
 
     nivel: { type: String, default: "Intermediário" },
     diasTreino: { type: String, default: "5" },

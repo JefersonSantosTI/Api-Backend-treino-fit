@@ -12,7 +12,7 @@ export const montarPerfil = (perfilExtraido = {}, user = {}) => ({
   altura: perfilExtraido.altura || user.altura || user.dadosBiometricos?.altura,
   idade: perfilExtraido.idade || user.idade || user.dadosBiometricos?.idade,
   meta: perfilExtraido.meta || user.meta || user.dadosBiometricos?.meta || "Emagrecimento",
-  genero: perfilExtraido.genero || user.genero || "Masculino",
+  genero: perfilExtraido.genero || user.genero || "",
   nivel: perfilExtraido.nivel || user.nivel || "Intermediário",
   diasTreino: perfilExtraido.diasTreino || user.diasTreino || "5",
   horarioTreino: perfilExtraido.horarioTreino || user.horarioTreino || "",

@@ -2,7 +2,7 @@ import { openai, MODELO, gerarJsonValidado } from "./openaiClient.js";
 import gerarDadosTreino from "./geradorTreinoIA.js";
 import {
   normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes, TABELA_ALIMENTOS,
-  criarSchemaDieta, lerDietaDaIA, refeicoesFaltando, validarDieta, prepararDieta, ajustarPorcoes, incluirAzeiteDoPreparo, totaisPorOpcao, formatarDietaParaApp, formatarDietaMarkdown,
+  criarSchemaDieta, lerDietaDaIA, refeicoesFaltando, validarDieta, prepararDieta, ajustarPorcoes, incluirAzeiteDoPreparo, totaisPorOpcao, validarNutrientesPorGenero, dicaPorGenero, formatarDietaParaApp, formatarDietaMarkdown,
 } from "./calculosNutricionais.js";
 
 // =========================================================
@@ -86,6 +86,23 @@ ${comum}`;
 ${comum}`;
 }
 
+// O que muda no cardápio conforme o gênero (as metas de kcal, proteína e gordura já vêm calculadas)
+function orientacaoPorGenero(p) {
+  if (p.genero === "Feminino") {
+    return `CARDÁPIO PARA MULHER (conferido pelo sistema):
+- Em cada dia (somando as opções 1, as 2 ou as 3): pelo menos 1 fonte de ferro (feijão, lentilha, carne vermelha magra, sardinha, couve, tofu) e pelo menos 1 fonte de cálcio (leite, iogurte, queijo; ou couve, tofu, sardinha, chia). Respeite as restrições.
+- Junte o ferro com vitamina C na mesma refeição ou logo depois (laranja, mexerica, kiwi, morango, abacaxi).
+- Bastante fibra (feijão, aveia, fruta inteira, legumes) e gordura boa todos os dias. Porções menores que as de um homem, sem cortar carboidrato nem gordura.
+- Carboidrato antes e depois dos treinos de perna e glúteo, que são os mais pesados da semana.`;
+  }
+  if (p.genero === "Masculino") {
+    return `CARDÁPIO PARA HOMEM:
+- Proteína bem distribuída entre as refeições e carboidrato suficiente para o volume de treino de superiores e pernas.
+- Capriche nas fibras (feijão, aveia, fruta inteira, legumes) e prefira carnes magras, com peixe em parte das opções.`;
+  }
+  return "";
+}
+
 const REGRAS_ALIMENTARES = `REGRAS DO CARDÁPIO
 1. Comida brasileira de verdade, barata e fácil de achar. Almoço e jantar: base de arroz e feijão (ou mandioca, batata, macarrão, cuscuz) + proteína acessível (frango, patinho, ovos, peixe, carne moída) + salada/legumes à vontade.
 2. Cada opção é uma refeição COMPLETA e combinada, com quantidades em gramas ou unidades caseiras (ex.: "2 ovos mexidos + 1 pão francês + 1 banana").
@@ -116,6 +133,8 @@ ${blocoMetas(plano, refeicoes)}
 
 ${estrategiaAlimentar(plano)}
 
+${orientacaoPorGenero(perfil)}
+
 ${REGRAS_ALIMENTARES}
 
 FORMATO
@@ -142,21 +161,23 @@ ${observacoes ? `<observacoes>\n${String(observacoes).slice(0, 1500)}\n</observa
   const montar = (d) => prepararDieta(
     ajustarPorcoes(incluirAzeiteDoPreparo(lerDietaDaIA(d, refeicoes), refeicoes, perfil.restricoes), refeicoes), refeicoes);
 
+  const conferir = (d) => [...validarDieta(d, plano, refeicoes), ...validarNutrientesPorGenero(d, perfil)];
+
   const { resultado } = await gerarJsonValidado({
     nome: "plano_alimentar",
     schema: criarSchemaDieta(refeicoes),
     messages: [{ role: "system", content: system }, { role: "user", content: user }],
-    validar: (d) => validarDieta(montar(d), plano, refeicoes),
+    validar: (d) => conferir(montar(d)),
     temperature: 0.4,
     tentativas: 3,
   });
 
   const dieta = montar(resultado);
-  dieta.dicas = [DICA_BALANCA, ...dieta.dicas];
+  dieta.dicas = [DICA_BALANCA, dicaPorGenero(perfil), ...dieta.dicas].filter(Boolean);
   // Nunca entrega um dia pela metade: melhor avisar que falhou (o cadastro fica salvo como pendente)
   const faltando = refeicoesFaltando(dieta, refeicoes);
   if (faltando.length) throw new Error(`A IA não preencheu todas as refeições (${faltando.join(", ")}). Gere o plano de novo.`);
-  const restantes = validarDieta(dieta, plano, refeicoes);
+  const restantes = conferir(dieta);
   return { dieta, avisos: restantes, refeicoes };
 }
 
@@ -189,6 +210,7 @@ async function gerarPlanoParaPersonal(mensagens, perfil, plano) {
       estrategiaNutricional: plano.estrategia,
       ajusteObjetivo: plano.ajusteObjetivo, // aviso ao aluno e ao personal (null = objetivo seguido como pedido)
       estrategiaTreino: treino.estrategia,
+      enfaseTreino: treino.enfase, // séries por grupo muscular, contadas em código
       calorias: plano.calorias,
       macros: { proteinas: plano.proteinas, carboidratos: plano.carboidratos, gorduras: plano.gorduras },
       metasPorRefeicao: refeicoes,
@@ -276,6 +298,8 @@ ${perfil.horarioTreino
 - Fora do tema saúde/treino/alimentação: responda em 1 frase e traga a conversa de volta.`}
 
 ${estrategiaAlimentar(plano)}
+
+${orientacaoPorGenero(perfil)}
 
 ${REGRAS_ALIMENTARES}
 
