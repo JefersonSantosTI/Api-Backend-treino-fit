@@ -20,6 +20,9 @@ export const CONFIG = {
   superavitKcal: 300,       // hipertrofia com IMC normal (bulking limpo)
   imcRecomposicao: 25,      // hipertrofia com IMC >= 25 vira recomposição corporal
   carboMinimoG: 50,
+  gorduraPercentual: 0.25,       // gordura = 25% das calorias (ou o mínimo em g/kg, se for maior)
+  gorduraPercentualMinimo: 0.20, // nunca abaixo disso, nem quando o carboidrato fica baixo
+  toleranciaGordura: { min: 0.85, max: 1.35 }, // soma do dia em relação à meta
   // Piso de calorias no emagrecimento (diretriz AHA/ACC/TOS: 1200-1500 mulher, 1500-1800 homem)
   pisoKcal: { Feminino: 1200, Masculino: 1500 },
   // Gasto diário no emagrecimento: base do dia + um pouco por treino da semana.
@@ -200,12 +203,12 @@ export function calcularPlanoEnergetico(p) {
   const protPorKg = objetivo === "manutencao" ? 1.6 : 2.0;
   let gordPorKg = objetivo === "emagrecimento" ? 0.7 : 0.9;
   const proteinas = Math.round(pesoReferencia * protPorKg);
-  let gorduras = Math.round(pesoReferencia * gordPorKg);
+  let gorduras = Math.round(Math.max(pesoReferencia * gordPorKg, (calorias * CONFIG.gorduraPercentual) / 9));
   let carboidratos = (calorias - proteinas * 4 - gorduras * 9) / 4;
 
-  // Se sobrou pouco carbo, reduz a gordura até 0,6 g/kg antes de cortar carbo
+  // Se sobrou pouco carbo, reduz a gordura até 0,6 g/kg (e 20% das calorias) antes de cortar carbo
   if (carboidratos < 100 && gordPorKg > 0.6) {
-    gorduras = Math.round(pesoReferencia * 0.6);
+    gorduras = Math.min(gorduras, Math.round(Math.max(pesoReferencia * 0.6, (calorias * CONFIG.gorduraPercentualMinimo) / 9)));
     carboidratos = (calorias - proteinas * 4 - gorduras * 9) / 4;
   }
   carboidratos = Math.max(Math.round(carboidratos), CONFIG.carboMinimoG);
@@ -409,10 +412,14 @@ export function distribuirRefeicoes(plano, horarioTreino = "", trabalho = {}) {
   const agenda = montarAgenda(qtd, horarioTreino, trabalho);
   const pesos = agenda.map((r) => PESO[r.tipo] + (r.papel === "pos" ? 0.04 : 0) + (r.papel === "pre" && /Lanche/.test(r.tipo) ? 0.02 : 0));
   const total = pesos.reduce((a, b) => a + b, 0);
+  // Pré-treino leva metade da gordura (digestão mais fácil); o resto vai para as outras refeições
+  const pesosGordura = agenda.map((r, i) => pesos[i] * (r.papel === "pre" ? 0.5 : 1));
+  const totalGordura = pesosGordura.reduce((a, b) => a + b, 0);
   return agenda.map((r, i) => ({
     ...r,
     kcal: arred(plano.calorias * pesos[i] / total, 10),
     proteinas: Math.round(plano.proteinas * pesos[i] / total),
+    gorduras: Math.round(plano.gorduras * pesosGordura[i] / totalGordura),
   }));
 }
 
@@ -497,7 +504,7 @@ export const ALIMENTOS = {
   "Castanha-do-pará":              A("Gorduras e complementos", 643, 14.5, 15.1, 63.5, { un: 4, unNome: ["castanha-do-pará", "castanhas-do-pará"], max: 20 }),
   "Castanha de caju":              A("Gorduras e complementos", 570, 18.5, 29.1, 46.3, { max: 30 }),
   "Chia":                          A("Gorduras e complementos", 486, 16.5, 42.1, 30.7, { max: 20 }),
-  "Azeite de oliva":               A("Gorduras e complementos", 884, 0.0, 0.0, 100.0, { max: 15 }),
+  "Azeite de oliva":               A("Gorduras e complementos", 884, 0.0, 0.0, 100.0, { un: 5, unNome: ["colher de chá de azeite do preparo", "colheres de chá de azeite do preparo"], max: 15 }),
   "Manteiga":                      A("Gorduras e complementos", 726, 0.4, 0.1, 82.4, { max: 10 }),
   "Mel":                           A("Gorduras e complementos", 309, 0.3, 84.0, 0.0, { max: 25 }),
   // ---------- Legumes e verduras (contam calorias) ----------
@@ -698,8 +705,9 @@ function acertarGramas(itens, meta) {
     const fora = desvio > toleranciaKcal(meta) ? 5 : 0;
     const kcal = desvio / meta.kcal;
     const falta = meta.proteinas ? Math.max(0, meta.proteinas - somar(gramas, "p")) / meta.proteinas : 0;
+    const gordura = meta.gorduras ? Math.abs(somar(gramas, "g") - meta.gorduras) / meta.gorduras : 0;
     const mudanca = gramas.reduce((t, g, i) => t + Math.abs(Math.log(g / itensBase[i].original)), 0) / gramas.length;
-    return fora + kcal * 20 + falta * 5 + mudanca * 0.3;
+    return fora + kcal * 20 + falta * 5 + gordura * 2 + mudanca * 0.3;
   };
 
   let atual = itensBase.map(({ a, original }) => limitar(a, original));
@@ -710,9 +718,10 @@ function acertarGramas(itens, meta) {
       const c = custo(gramas);
       if (c < melhor - 1e-9) { melhor = c; proximo = gramas; }
     };
-    const mover = (gramas, i, sentido) => {
+    const kcalDoPasso = (i) => (itensBase[i].a.kcal * (itensBase[i].a.un || 5)) / 100;
+    const mover = (gramas, i, sentido, passos = 1) => {
       const { a } = itensBase[i];
-      const g = limitar(a, gramas[i] + sentido * (a.un || 5));
+      const g = limitar(a, gramas[i] + sentido * passos * (a.un || 5));
       return g === gramas[i] ? null : gramas.map((x, k) => (k === i ? g : x));
     };
     for (let i = 0; i < atual.length; i++) {
@@ -720,9 +729,10 @@ function acertarGramas(itens, meta) {
         const um = mover(atual, i, sentido);
         if (!um) continue;
         testar(um);
-        // troca: tira de um alimento e põe em outro (ex.: menos arroz, mais frango)
+        // troca: tira de um alimento e põe em outro com as mesmas calorias
+        // (ex.: 1 colher de chá de azeite no lugar de 35g de arroz)
         for (let k = 0; k < atual.length; k++) {
-          const dois = k !== i && mover(um, k, -sentido);
+          const dois = k !== i && mover(um, k, -sentido, Math.max(1, Math.round(kcalDoPasso(i) / kcalDoPasso(k))));
           if (dois) testar(dois);
         }
       }
@@ -733,14 +743,49 @@ function acertarGramas(itens, meta) {
   return validos.map((it, i) => ({ ...it, gramas: atual[i] }));
 }
 
-export function ajustarPorcoes(dietaIA, metas) {
+// O azeite do preparo entra na conta: todo almoço e jantar tem pelo menos 1 colher de chá.
+// Se a IA não listou, o código inclui (menos para quem disse que não pode ou não quer azeite).
+const AZEITE = "Azeite de oliva";
+export function incluirAzeiteDoPreparo(dietaIA, agenda, restricoes = "") {
+  if (/(alergi|intoler|\bsem\b|nao (come|como|gosta|gosto|pode|posso|quer|quero)|evit)[^.;,]*(azeite|oliva)/.test(semAcento(restricoes))) return dietaIA;
   return {
     ...dietaIA,
-    refeicoes: (dietaIA?.refeicoes || []).map((r, i) => ({
+    refeicoes: (dietaIA?.refeicoes || []).map((r, i) => (!/Almoço|Jantar/.test(agenda[i]?.nome || r.nome) ? r : {
       ...r,
-      opcoes: (r.opcoes || []).map((o) => (o.itens && metas[i]?.kcal ? { ...o, itens: acertarGramas(o.itens, metas[i]) } : o)),
+      opcoes: (r.opcoes || []).map((o) => (!o.itens?.length || o.itens.some((it) => it.alimento === AZEITE && it.gramas > 0) ? o
+        : { ...o, itens: [...o.itens.filter((it) => it.alimento !== AZEITE), { alimento: AZEITE, gramas: 5 }] })),
     })),
   };
+}
+
+// Quanto faltou nas outras refeições para a meta do dia (0 = nada)
+const principaisFaltam = (metas, totais, principais, campo) => Math.max(0, metas.reduce((t, m, i) =>
+  (principais.includes(i) || !totais[i] ? t : t + (m[campo] || 0) - totais[i][campo]), 0));
+
+export function ajustarPorcoes(dietaIA, metas) {
+  const originais = dietaIA?.refeicoes || [];
+  const refeicoes = originais.map((r, i) => ({
+    ...r,
+    opcoes: (r.opcoes || []).map((o) => (o.itens && metas[i]?.kcal ? { ...o, itens: acertarGramas(o.itens, metas[i]) } : o)),
+  }));
+
+  // Se o café e os lanches ficaram com pouca proteína ou gordura, o almoço e o jantar
+  // compensam (mais frango ou azeite, menos arroz), sem mudar as calorias de cada refeição.
+  const principais = metas.flatMap((m, i) => (/Almoço|Jantar/.test(m.nome) && refeicoes[i] ? [i] : []));
+  const qtdOpcoes = Math.max(0, ...refeicoes.map((r) => r.opcoes.length));
+  for (let j = 0; principais.length && j < qtdOpcoes; j++) {
+    const totais = refeicoes.map((r) => (r.opcoes[j]?.itens ? calcularOpcao(r.opcoes[j]) : null));
+    const falta = (campo) => principaisFaltam(metas, totais, principais, campo) / principais.length;
+    const extraP = falta("proteinas"), extraG = falta("gorduras");
+    if (extraP <= 0 && extraG <= 0) continue;
+    for (const i of principais) {
+      const original = originais[i].opcoes[j];
+      if (!original?.itens) continue;
+      const meta = { ...metas[i], proteinas: metas[i].proteinas + extraP, gorduras: metas[i].gorduras + extraG };
+      refeicoes[i].opcoes[j] = { ...original, itens: acertarGramas(original.itens, meta) };
+    }
+  }
+  return { ...dietaIA, refeicoes };
 }
 
 // Soma do dia para quem segue sempre a opção 1, sempre a 2 ou sempre a 3
@@ -847,6 +892,11 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
     }
     if (t.proteinas < plano.proteinas * 0.85) {
       erros.push(`Somando as opções ${t.opcao}, a proteína dá ${t.proteinas}g; o alvo é ${plano.proteinas}g. Aumente as fontes proteicas.`);
+    }
+    if (t.gorduras < plano.gorduras * CONFIG.toleranciaGordura.min) {
+      erros.push(`Somando as opções ${t.opcao}, a gordura dá ${t.gorduras}g; o alvo é ${plano.gorduras}g. Troque parte do carboidrato por gordura boa (azeite, castanhas, abacate, pasta de amendoim, ovos), respeitando as restrições do aluno.`);
+    } else if (t.gorduras > plano.gorduras * CONFIG.toleranciaGordura.max) {
+      erros.push(`Somando as opções ${t.opcao}, a gordura dá ${t.gorduras}g; o alvo é ${plano.gorduras}g. Use carnes mais magras ou menos gordura.`);
     }
   }
   return erros;
