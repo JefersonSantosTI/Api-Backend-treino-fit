@@ -30,7 +30,7 @@ export const planoDoUsuario = (user) => {
     return {
       tmb: pl.tmb, get: pl.get, calorias: pl.calorias,
       proteinas: pl.proteinas, carboidratos: pl.carboidratos, gorduras: pl.gorduras,
-      aguaLitros: pl.aguaLitros, estrategia: pl.estrategia,
+      aguaLitros: pl.aguaLitros, estrategia: pl.estrategia, ajusteObjetivo: pl.ajusteObjetivo,
     };
   } catch { return null; }
 };

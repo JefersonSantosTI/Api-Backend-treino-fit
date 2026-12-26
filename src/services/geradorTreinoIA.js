@@ -18,7 +18,7 @@ function definirEstrategia(objetivo, imc) {
     return {
       caso: "RECOMPOSIÇÃO CORPORAL",
       semMetabolico: false,
-      texto: `Aluno quer massa muscular mas tem IMC ${imc.toFixed(1)}. Base de musculação pesada (6-12 repetições, descanso 60-120s) e, no FINAL de cada sessão, 1 ou 2 exercícios METABÓLICOS como finalizador (finisher). O "foco" do dia deve refletir isso (ex.: "Peito e Tríceps + Finisher").`,
+      texto: `Aluno quer massa muscular mas tem IMC ${imc.toFixed(1)}. Base de musculação pesada (6-12 repetições, descanso 60-120s) e, no FINAL de cada sessão, 1 ou 2 exercícios METABÓLICOS como finalizador (finisher). O "foco" do dia deve refletir isso (ex.: "Peito e Tríceps + Finisher").${imc >= CONFIG.imcObesidade ? " Com IMC acima de 30, proteja as articulações: no finalizador prefira o Escalador e evite saltos e corrida sempre que houver outra opção." : ""}`,
     };
   }
   if (objetivo === "hipertrofia") {

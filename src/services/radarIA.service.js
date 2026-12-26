@@ -95,6 +95,7 @@ function fatosDoDia(usuario, dia) {
   else linhas.push(`Treino de hoje: ${treino.foco} (${treino.exercicios.slice(0, 6).join(", ")})`);
   if (perfil.horarioTreino) linhas.push(`Horário do treino: ${perfil.horarioTreino}`);
   if (plano) linhas.push(`Metas do dia: ${plano.calorias} kcal, ${plano.proteinas} g de proteína, ${plano.aguaLitros} L de água`);
+  if (plano?.ajusteObjetivo) linhas.push("Fase atual: recomposição corporal, sem superávit (não sugira comer mais nem ganhar peso)");
   if (peso) {
     const direcao = peso.variacao === 0 ? "peso igual" : `${numeroBR(Math.abs(peso.variacao))} kg ${peso.variacao < 0 ? "a menos" : "a mais"}`;
     linhas.push(`Última reavaliação, há ${peso.diasDesdeAPesagem} dia(s): ${direcao} em relação à anterior`);

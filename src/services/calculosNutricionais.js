@@ -19,6 +19,10 @@ export const CONFIG = {
   deficitMaxKcal: 700,      // ...nem mais que 700
   superavitKcal: 300,       // hipertrofia com IMC normal (bulking limpo)
   imcRecomposicao: 25,      // hipertrofia com IMC >= 25 vira recomposição corporal
+  imcObesidade: 30,
+  deficitRecomposicao: { leve: 0.10, moderado: 0.15 }, // IMC 25 a 29,9 | IMC >= 30
+  deficitRecomposicaoMaxKcal: 500,                     // acima disso fica difícil ganhar músculo
+  gorduraAlta: { Feminino: 32, Masculino: 25 },        // % a partir do qual o peso extra é gordura (ACE)
   carboMinimoG: 50,
   gorduraPercentual: 0.25,       // gordura = 25% das calorias (ou o mínimo em g/kg, se for maior)
   gorduraPercentualMinimo: 0.20, // nunca abaixo disso, nem quando o carboidrato fica baixo
@@ -47,6 +51,12 @@ const texto = (v, padrao = "", max = 400) => {
 };
 const arred = (n, passo = 1) => Math.round(n / passo) * passo;
 
+// Altura sempre em METROS. Aceita 1.60, "1,60", 160, "160 cm", "1,60 m" e "1m60"
+export function alturaEmMetros(v) {
+  const n = numero(String(v ?? "").trim().replace(/^(\d)\s*m\s*(\d{2})$/i, "$1.$2"));
+  return n > 3 ? Number((n / 100).toFixed(2)) : n;
+}
+
 export function classificarObjetivo(meta = "") {
   const m = semAcento(meta);
   if (/emagre|perder|perda|secar|defini|cutting|queima|gordura|reduzir/.test(m)) return "emagrecimento";
@@ -67,8 +77,7 @@ export function normalizarPerfil(d = {}) {
     peso = 70;
   }
 
-  let altura = numero(d.altura);
-  if (altura > 3) altura = altura / 100; // digitou 170 em vez de 1.70
+  let altura = alturaEmMetros(d.altura);
   if (!(altura >= 1.2 && altura <= 2.3)) {
     alertas.push(`Altura não informada ou inválida (${d.altura ?? "vazio"}); usei 1,70m como estimativa.`);
     altura = 1.7;
@@ -137,6 +146,29 @@ function fatorDeAtividade(p, objetivo) {
   return fator + extra;
 }
 
+// Hipertrofia com peso alto: o objetivo do cadastro não muda, mas as calorias sim.
+// Devolve null quando não há o que ajustar (IMC < 25, outro objetivo ou menor de 18).
+//  - IMC >= 30: déficit moderado | IMC 25 a 29,9: déficit leve
+//  - % de gordura medido e normal: o peso extra é músculo, então fica na manutenção
+function ajusteDaHipertrofia(p, objetivo, imc, gorduraOk) {
+  if (objetivo !== "hipertrofia" || imc < CONFIG.imcRecomposicao || p.idade < 18) return null;
+  const limite = p.genero === "Feminino" ? CONFIG.gorduraAlta.Feminino : CONFIG.gorduraAlta.Masculino;
+  if (gorduraOk && p.percentualGordura < limite) return { faixa: "manutencao", percentual: 0 };
+  const faixa = imc >= CONFIG.imcObesidade ? "moderado" : "leve";
+  return { faixa, percentual: CONFIG.deficitRecomposicao[faixa] };
+}
+
+// O aviso que o aluno e o personal leem (texto neutro, serve para os dois)
+function explicarAjuste(ajuste, { meta, imc, get, calorias, proteinas }) {
+  const imcBR = imc.toFixed(1).replace(".", ",");
+  const abaixo = arred(get - calorias, 10);
+  const inicio = `O objetivo ${meta} continua no cadastro.`;
+  const texto = ajuste.faixa === "manutencao"
+    ? `${inicio} O IMC é ${imcBR}, mas o percentual de gordura está em uma faixa normal, então as calorias ficam perto do gasto diário (${calorias} kcal), com ${proteinas} g de proteína e treino de força, para ganhar músculo sem acumular gordura.`
+    : `${inicio} Como o IMC está em ${imcBR}, esta fase é de recomposição corporal: ${abaixo >= 50 ? `cerca de ${abaixo} kcal abaixo do gasto diário` : "calorias perto do gasto diário"}, ${proteinas} g de proteína e treino de força, para perder gordura e construir músculo ao mesmo tempo. Quando a gordura baixar, as calorias sobem para o ganho de massa.`;
+  return { titulo: "Plano ajustado: recomposição corporal", faixa: ajuste.faixa, texto };
+}
+
 export function calcularPlanoEnergetico(p) {
   const alertas = [];
   const imc = p.peso / (p.altura * p.altura);
@@ -164,11 +196,19 @@ export function calcularPlanoEnergetico(p) {
   }
   if (p.idade < 18 && objetivo === "emagrecimento") objetivo = "manutencao";
 
-  const fator = Number(fatorDeAtividade(p, objetivo).toFixed(3));
+  // Na recomposição o gasto usa a mesma conta conservadora do emagrecimento:
+  // com o fator alto do ganho de massa, o "déficit" virava superávit na prática.
+  const ajuste = ajusteDaHipertrofia(p, objetivo, imc, usarGordura);
+  const fator = Number(fatorDeAtividade(p, ajuste ? "emagrecimento" : objetivo).toFixed(3));
   const get = tmb * fator;
 
   let calorias, estrategia;
-  if (objetivo === "emagrecimento") {
+  if (ajuste) {
+    const piso = Math.min(Math.max(tmb, CONFIG.pisoKcal[p.genero]), get);
+    calorias = Math.max(get - Math.min(get * ajuste.percentual, CONFIG.deficitRecomposicaoMaxKcal), piso);
+    const nome = { manutencao: "calorias de manutenção", leve: "déficit leve", moderado: "déficit moderado" }[ajuste.faixa];
+    estrategia = `Recomposição corporal (${nome} + proteína alta + treino de força)`;
+  } else if (objetivo === "emagrecimento") {
     const deficit = Math.min(Math.max(get * CONFIG.deficitPercentual, CONFIG.deficitMinKcal), CONFIG.deficitMaxKcal);
     calorias = get - deficit;
     estrategia = `Déficit de ${arred(deficit, 10)} kcal`;
@@ -228,6 +268,7 @@ export function calcularPlanoEnergetico(p) {
     formula,
     massaMagra: massaMagra ? Number(massaMagra.toFixed(1)) : null,
     objetivoAplicado: objetivo,
+    ajusteObjetivo: ajuste ? explicarAjuste(ajuste, { meta: p.meta, imc, get, calorias: caloriasFinais, proteinas }) : null,
     estrategia,
     calorias: caloriasFinais,
     proteinas, carboidratos, gorduras,

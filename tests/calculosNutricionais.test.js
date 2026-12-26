@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  ALIMENTOS, CONFIG, normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes,
+  ALIMENTOS, CONFIG, alturaEmMetros, normalizarPerfil, calcularPlanoEnergetico, distribuirRefeicoes,
   ajustarPorcoes, incluirAzeiteDoPreparo, prepararDieta, validarDieta, totaisPorOpcao, limparExtras,
 } from "../src/services/calculosNutricionais.js";
 
@@ -100,4 +100,46 @@ test("extras sem caloria não escondem calorias", () => {
   assert.equal(limparExtras("salada de folhas com azeite + café com leite"), "salada de folhas à vontade + café preto sem açúcar");
   assert.equal(limparExtras("café preto sem açúcar"), "café preto sem açúcar");
   assert.equal(limparExtras("suco de laranja"), "");
+});
+
+// ---- Hipertrofia com peso alto (recomposição corporal) ----
+const hiper = (d) => planoDe({ meta: "Hipertrofia", idade: 25, ...d });
+
+test("hipertrofia com IMC >= 25: calorias abaixo do gasto, proteína alta e objetivo mantido", () => {
+  for (const genero of ["Feminino", "Masculino"])
+    for (let peso = 60; peso <= 160; peso += 5)
+      for (const altura of [1.5, 1.6, 1.7, 1.8, 1.9])
+        for (const diasTreino of ["2", "4", "6"]) {
+          const p = hiper({ genero, peso, altura, diasTreino });
+          const imc = peso / altura ** 2;
+          const quem = JSON.stringify({ genero, peso, altura, diasTreino, p });
+          assert.equal(p.objetivoAplicado, "hipertrofia", quem);
+          if (imc < 25) {
+            assert.equal(p.ajusteObjetivo, null, quem);
+            assert.ok(p.calorias > p.get, quem);
+            continue;
+          }
+          const deficit = (p.get - p.calorias) / p.get;
+          assert.equal(p.ajusteObjetivo.faixa, imc >= 30 ? "moderado" : "leve", quem);
+          assert.ok(deficit > 0.07 && deficit < 0.16, quem);
+          assert.ok(p.get - p.calorias <= 510 && p.calorias >= p.tmb - 5, quem);
+          assert.ok((p.proteinas * 4) / p.calorias >= 0.2, quem);
+        }
+});
+
+test("hipertrofia: % de gordura normal fica na manutenção; menor de 18 não entra em déficit", () => {
+  const forte = hiper({ genero: "Masculino", peso: 88, altura: 1.78, percentualGordura: 14 });
+  assert.equal(forte.ajusteObjetivo.faixa, "manutencao");
+  assert.ok(Math.abs(forte.get - forte.calorias) <= 10);
+  assert.equal(hiper({ genero: "Masculino", peso: 88, altura: 1.78, percentualGordura: 29 }).ajusteObjetivo.faixa, "leve");
+  const menor = hiper({ genero: "Masculino", peso: 95, altura: 1.75, idade: 16 });
+  assert.equal(menor.ajusteObjetivo, null);
+  assert.ok(menor.calorias >= menor.get - 10);
+});
+
+test("altura em metros ou centímetros dá o mesmo resultado", () => {
+  for (const v of [160, "160", "160 cm", "1,60", "1.60", "1,60 m", "1m60", 1.6]) assert.equal(alturaEmMetros(v), 1.6, String(v));
+  const base = { genero: "Feminino", peso: 68, diasTreino: "6" };
+  assert.deepEqual(hiper({ ...base, altura: 160 }), hiper({ ...base, altura: 1.6 }));
+  assert.ok(Number.isNaN(alturaEmMetros("")));
 });
