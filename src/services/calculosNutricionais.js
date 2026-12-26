@@ -766,7 +766,8 @@ function descreverItem({ alimento, gramas }) {
 }
 
 // Calcula kcal e macros de uma opção A PARTIR DA TABELA (não confia na IA)
-export function calcularOpcao(opcao) {
+// lanche = café da manhã, lanche ou ceia: ali o azeite aparece junto com o ovo mexido
+export function calcularOpcao(opcao, { lanche = false } = {}) {
   const itens = (opcao?.itens || []).filter((i) => ALIMENTOS[i.alimento] && i.gramas > 0);
   const tot = itens.reduce((t, i) => {
     const a = ALIMENTOS[i.alimento];
@@ -774,9 +775,14 @@ export function calcularOpcao(opcao) {
     return { kcal: t.kcal + a.kcal * f, p: t.p + a.p * f, c: t.c + a.c * f, g: t.g + a.g * f };
   }, { kcal: 0, p: 0, c: 0, g: 0 });
   const extras = String(opcao?.extrasSemCaloria || "").trim();
+  const ovo = lanche && itens.find((i) => i.alimento === OVO);
+  const azeite = ovo && itens.find((i) => i.alimento === AZEITE);
+  const descrever = (i) => (azeite && i === ovo
+    ? `${descreverItem(i).replace(/ovos/, "ovos mexidos").replace(/ovo /, "ovo mexido ")} com ${descreverItem(azeite).replace(" do preparo", "")}`
+    : descreverItem(i));
   return {
     itens,
-    descricao: [...itens.map(descreverItem), extras].filter(Boolean).join(" + "),
+    descricao: [...itens.filter((i) => i !== azeite).map(descrever), extras].filter(Boolean).join(" + "),
     kcal: Math.round(tot.kcal),
     proteinas: Math.round(tot.p),
     carboidratos: Math.round(tot.c),
@@ -812,7 +818,7 @@ export function prepararDieta(dietaIA, agenda = null) {
           // salada de folhas só faz sentido em almoço e jantar
           const extras = principal ? o.extrasSemCaloria
             : String(o.extrasSemCaloria || "").split(/\s*\+\s*|,\s*/).filter((x) => x && !/salada|folha/i.test(x)).join(" + ");
-          return calcularOpcao({ ...o, itens: o.itens.map(unidadeInteira), extrasSemCaloria: limparExtras(extras) });
+          return calcularOpcao({ ...o, itens: o.itens.map(unidadeInteira), extrasSemCaloria: limparExtras(extras) }, { lanche: !principal });
         }),
       };
     }),
@@ -827,11 +833,13 @@ const toleranciaKcal = (meta) => Math.max(meta.kcal * CONFIG.toleranciaRefeicao,
 
 // Devolve { itens, custo, resolvido }: resolvido = calorias na faixa e proteína mínima (pós-treino) atingida
 function otimizarGramas(validos, meta) {
+  // No café e nos lanches o azeite é só o do ovo mexido (metas com maxAzeite)
+  const limites = (nome) => (nome === AZEITE && meta.maxAzeite ? { ...limitesDaPorcao(nome), max: meta.maxAzeite } : limitesDaPorcao(nome));
   const limitar = ({ passo, min, max }, g) => Math.min(Math.max(min, Math.round(g / passo) * passo), max);
   // Primeiro escala tudo na mesma proporção; depois faz o ajuste fino de 5g ou 1 unidade
   const kcalDaIA = validos.reduce((t, it) => t + (ALIMENTOS[it.alimento].kcal * it.gramas) / 100, 0);
   const escala = meta.kcal / kcalDaIA;
-  const itensBase = validos.map((it) => ({ a: ALIMENTOS[it.alimento], lim: limitesDaPorcao(it.alimento), original: it.gramas * escala }));
+  const itensBase = validos.map((it) => ({ a: ALIMENTOS[it.alimento], lim: limites(it.alimento), original: it.gramas * escala }));
   const somar = (gramas, campo) => gramas.reduce((t, g, i) => t + (itensBase[i].a[campo] * g) / 100, 0);
   // Peso maior = mais importante: calorias, depois proteína, depois manter a proporção que a IA montou
   const custo = (gramas) => {
@@ -897,9 +905,10 @@ function juntarRepetidos(itens) {
 // Pode sair da refeição sem descaracterizar o prato: nunca o azeite do preparo, a última fonte
 // de proteína nem a última base (arroz, pão...)
 const PROTEICOS = ["Proteínas", "Laticínios"], ENERGETICOS = ["Bases", "Pães e cereais"];
-function podeSair(itens, i) {
+function podeSair(itens, i, meta) {
   const grupo = ALIMENTOS[itens[i].alimento].grupo;
-  if (itens[i].alimento === AZEITE || itens.length <= 2) return false;
+  if (itens[i].alimento === AZEITE) return Boolean(meta.maxAzeite);
+  if (itens.length <= 2) return false;
   const familia = [PROTEICOS, ENERGETICOS].find((f) => f.includes(grupo));
   return !familia || itens.some((it, k) => k !== i && familia.includes(ALIMENTOS[it.alimento].grupo));
 }
@@ -911,8 +920,9 @@ function encaixar(itens, meta) {
   let melhor = otimizarGramas(atual, meta);
   while (!melhor.resolvido) {
     const semUm = atual.flatMap((_, i) => {
-      if (!podeSair(atual, i)) return [];
-      const lista = atual.filter((_x, k) => k !== i);
+      if (!podeSair(atual, i, meta)) return [];
+      const semItem = atual.filter((_x, k) => k !== i);
+      const lista = meta.maxAzeite ? semAzeiteSolto(semItem) : semItem;
       return [{ lista, ...otimizarGramas(lista, meta) }];
     }).sort((a, b) => a.custo - b.custo)[0];
     if (!semUm || semUm.custo >= melhor.custo) break;
@@ -950,7 +960,7 @@ function reforcarProteina(opcao, meta, nomeRefeicao, naoPode, usados) {
     .filter(([, proibido]) => !proibido.test(naoPode)).map(([nome]) => ({ alimento: nome, gramas: limitesDaPorcao(nome).min }));
   const principal = /almo|jantar/i.test(nomeRefeicao);
   let tentativas = testar(reforcos.map((x) => [...opcao.itens, x]));
-  if (!tentativas.length && !principal) tentativas = testar(reforcos.flatMap((x) => opcao.itens.map((it) => [it, x])));
+  if (!tentativas.length && !principal) tentativas = testar(reforcos.flatMap((x) => opcao.itens.filter((it) => it.alimento !== AZEITE).map((it) => [it, x])));
   if (!tentativas.length && !principal) tentativas = testar(reforcos.flatMap((x) => bases.map((b) => [b, x])));
   const nota = (t) => t.custo + (t.itens.some((it) => usados.has(it.alimento) && ALIMENTOS[it.alimento].grupo === "Proteínas") ? 1 : 0);
   const melhor = tentativas.sort((a, b) => nota(a) - nota(b))[0];
@@ -976,6 +986,25 @@ export function incluirAzeiteDoPreparo(dietaIA, agenda, restricoes = "") {
 const principaisFaltam = (metas, totais, principais, campo) => Math.max(0, metas.reduce((t, m, i) =>
   (principais.includes(i) || !totais[i] ? t : t + (m[campo] || 0) - totais[i][campo]), 0));
 
+// CAFÉ E LANCHES: azeite só com ovo mexido (1 colher de chá). Nos outros casos ele dá lugar a uma
+// gordura que combina com a refeição (abacate no pão, castanha no iogurte...), se a pessoa puder comer.
+const OVO = "Ovo cozido ou mexido";
+const AZEITE_DO_OVO = 5; // gramas
+const ehPrato = (nome) => /Almoço|Jantar/.test(nome || "");
+const semAzeiteSolto = (itens) => (itens.some((it) => it.alimento === OVO) ? itens : itens.filter((it) => it.alimento !== AZEITE));
+const JA_TEM_GORDURA = /Ovo|Queijo|Requeijão|Iogurte natural integral|Leite integral|Abacate|Castanha|Pasta de amendoim|Chia|Manteiga|Pão de queijo/;
+const GORDURAS_DE_LANCHE = [
+  ["Castanha de caju", /castanha|oleaginosa|nozes/, /Iogurte|Leite|Aveia/],
+  ["Pasta de amendoim", /amendoim|oleaginosa/, /Iogurte|Leite|Aveia|Banana|Maçã/],
+  ["Abacate", /abacate/, /./],
+];
+function trocarAzeiteDoLanche(itens, naoPode) {
+  const ficam = semAzeiteSolto(itens);
+  if (ficam.length === itens.length || ficam.some((it) => JA_TEM_GORDURA.test(it.alimento))) return ficam;
+  const troca = GORDURAS_DE_LANCHE.find(([, proibido, combina]) => !proibido.test(naoPode) && ficam.some((it) => combina.test(it.alimento)));
+  return troca ? [...ficam, { alimento: troca[0], gramas: limitesDaPorcao(troca[0]).min }] : ficam;
+}
+
 // Quanto o dia fica longe das metas (0 = dentro da folga): calorias, proteína e gordura
 function desvioDoDia(opcoes, metas) {
   const soma = (campo) => opcoes.reduce((t, o) => t + (o?.itens ? calcularOpcao(o)[campo] : 0), 0);
@@ -986,10 +1015,14 @@ function desvioDoDia(opcoes, metas) {
 }
 
 // restricoes: texto da ficha + observações (só é usado para não acrescentar o que a pessoa não come)
-export function ajustarPorcoes(dietaIA, metas, restricoes = "") {
+export function ajustarPorcoes(dietaIA, metasDoDia, restricoes = "") {
   // O quiz junta os favoritos no fim deste texto ("Alimentos OBRIGATÓRIOS na dieta: ..."): não são restrição
   const naoPode = semAcento(restricoes).replace(/alimentos obrigatorios na dieta:[^.\n]*/g, "");
-  const originais = dietaIA?.refeicoes || [];
+  const metas = metasDoDia.map((m) => (ehPrato(m.nome) ? m : { ...m, maxAzeite: AZEITE_DO_OVO }));
+  const originais = (dietaIA?.refeicoes || []).map((r, i) => (!metas[i]?.maxAzeite ? r : {
+    ...r,
+    opcoes: (r.opcoes || []).map((o) => (o.itens ? { ...o, itens: trocarAzeiteDoLanche(o.itens, naoPode) } : o)),
+  }));
   const refeicoes = originais.map((r, i) => {
     const usados = new Set(); // para o reforço não repetir a mesma proteína nas 3 opções
     return {
@@ -1102,6 +1135,9 @@ export function validarDieta(dieta, plano, metasRefeicoes) {
         erros.push(`${r.nome}, opção ${j + 1}: inclua uma base (arroz e feijão, ou macarrão/batata/mandioca/cuscuz).`);
       }
       if (o.itens && !o.itens.length) erros.push(`${r.nome}, opção ${j + 1}: está vazia. Monte a refeição completa.`);
+      if (o.itens && !ehPrato(r.nome) && semAzeiteSolto(o.itens).length < o.itens.length) {
+        erros.push(`${r.nome}, opção ${j + 1}: azeite no café e nos lanches só com ovo mexido. Use abacate, castanhas, pasta de amendoim, queijo ou ovos como gordura.`);
+      }
       const estranha = combinacaoEstranha(r.nome, o);
       if (estranha) erros.push(`${r.nome}, opção ${j + 1}: ${estranha}`);
       if (meta.proteinaMinima && o.proteinas < meta.proteinaMinima) {

@@ -151,7 +151,7 @@ ${refeicoes.some((r) => r.noTrabalho) ? `- Refeições marcadas com [NO TRABALHO
 - Em cada opção, liste em "itens" SOMENTE alimentos da tabela, com a quantidade em GRAMAS. O sistema calcula as calorias pela tabela — escolha gramas que somem o alvo.
 - Para unidades, use o peso da unidade: 2 ovos = 100g; 1 pão francês = 50g; 1 banana = 70g.
 - Salada de folhas, café preto, chá e temperos vão em "extrasSemCaloria". Azeite, mel e pasta de amendoim têm caloria: vão em "itens".
-- Azeite do preparo: todo almoço e jantar tem "Azeite de oliva" em "itens" (5 a 15g), porque ele é usado para cozinhar ou finalizar. Exceção: aluno que não pode azeite.
+- Azeite do preparo: todo almoço e jantar tem "Azeite de oliva" em "itens" (5 a 15g), porque ele é usado para cozinhar ou finalizar. Exceção: aluno que não pode azeite. No café da manhã, nos lanches e na ceia NÃO use azeite, a não ser 5g junto com ovo mexido; ali a gordura vem de pasta de amendoim, castanhas, abacate, queijo, ovos ou iogurte integral.
 - Gordura: chegue perto do alvo de cada refeição. Se faltar, troque parte do carboidrato por gordura boa que o aluno possa comer.
 - "dicas": 3 a 5 dicas práticas e curtas (hidratação, preparo de marmitas, substituições).
 
