@@ -111,6 +111,11 @@ export const gerarTreinoIA = async (req, res) => {
     const dadosParaIA = perfilAtual(perfil || perfilExtraido, user);
     dadosParaIA.meta = objetivo || dadosParaIA.meta;
 
+    // ✅ Trava no servidor: o Treino com IA é do plano Premium (antes só a tela travava)
+    if (!vipAtivo(user)) {
+      return res.status(403).json({ erro: "🔒 O Treino com IA é do plano Premium. Assine para liberar.", requerPremium: true });
+    }
+
     const treinoData = await gerarDadosTreino(dadosParaIA.meta, dadosParaIA);
 
     if (user) {
@@ -366,9 +371,25 @@ export const webhookKiwify = async (req, res) => {
       || (/trimestr/.test(nomeProduto) ? 92 : /semestr/.test(nomeProduto) ? 183 : /mensal/.test(nomeProduto) ? 31 : 365);
     if (libera) console.log(`💳 [Kiwify] Plano: R$${(precoCentavos / 100).toFixed(2)} -> ${diasPlano} dias de VIP`);
 
-    const atualizacao = libera
-      ? { pago: true, dataPagamento: new Date(), expiraEm: new Date(Date.now() + diasPlano * 24 * 60 * 60 * 1000), ...(emailCliente && { email: emailCliente }) }
-      : { pago: false };
+    // ✅ Renovação antecipada: soma ao que ainda sobra do plano (antes começava do zero e perdia os dias)
+    // ✅ A Kiwify pode reenviar o mesmo aviso: o mesmo pedido não soma duas vezes
+    const chavePedido = req.body.order_id
+      ? [req.body.order_id, tipoEvento, req.body.approved_date || req.body.updated_at].filter(Boolean).join("|") : "";
+    let atualizacao = { pago: false };
+    if (libera) {
+      const atual = await Usuario.findOne({ $or: filtros }).select("pago expiraEm ultimoPedidoKiwify").lean();
+      const repetido = Boolean(chavePedido) && atual?.ultimoPedidoKiwify === chavePedido;
+      const restante = vipAtivo(atual) && atual.expiraEm ? new Date(atual.expiraEm).getTime() : 0;
+      const base = Math.max(Date.now(), restante);
+      atualizacao = repetido
+        ? { pago: true }
+        : {
+          pago: true, dataPagamento: new Date(), expiraEm: new Date(base + diasPlano * 24 * 60 * 60 * 1000),
+          ...(chavePedido && { ultimoPedidoKiwify: chavePedido }), ...(emailCliente && { email: emailCliente }),
+        };
+      if (repetido) console.log(`🔁 [Kiwify] Aviso repetido do pedido ${req.body.order_id}: não somou dias de novo`);
+      else if (restante > Date.now()) console.log(`➕ [Kiwify] Renovação antecipada: somou ${diasPlano} dias ao que sobrava`);
+    }
 
     const usuario = await Usuario.findOneAndUpdate({ $or: filtros }, { $set: atualizacao }, { returnDocument: "after" });
 

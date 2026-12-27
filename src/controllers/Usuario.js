@@ -7,6 +7,7 @@ const usuarioSchema = new mongoose.Schema({
     email: { type: String, default: "" },
     expiraEm: Date,
     dataPagamento: Date, // ✅ o webhook já gravava, mas o campo não existia no Schema
+    ultimoPedidoKiwify: { type: String, default: "" }, // ✅ evita somar dias duas vezes se a Kiwify reenviar o mesmo aviso
     meta: { type: String, default: "Emagrecimento" },
 
     tipoConta: { type: String, enum: ["comum", "aluno"], default: "comum" },
