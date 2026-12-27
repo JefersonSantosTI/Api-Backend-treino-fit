@@ -7,7 +7,8 @@ import {
   gerarTreinoIA,
   webhookKiwify,
   atualizarDadosOnboarding,
-  reavaliarUsuario
+  reavaliarUsuario,
+  atualizarCardapio
 } from '../controllers/receitas.controller.js';
 import {
   loginGooglePersonal,
@@ -30,6 +31,7 @@ const router = express.Router();
 
 // USUÁRIO COMUM (treinofit.app.br)
 router.post('/receitas/perguntar', perguntaReceita);
+router.post('/receitas/atualizar-cardapio', atualizarCardapio); // 🍽️ refaz o cardápio depois da reavaliação
 router.get('/receitas/historico/:whatsapp', obterHistorico);
 router.get('/usuarios/:whatsapp', obterDadosUsuario);
 router.post('/usuarios/atualizar', atualizarDadosOnboarding);

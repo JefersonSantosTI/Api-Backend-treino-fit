@@ -9,7 +9,7 @@ import {
 // Assinatura mantida: obterRespostaReceitas(mensagens, dadosUsuario, contexto)
 //  - contexto "personal_ia" -> objeto { agua, treinoSemanal, dieta, resumoTecnico, ... }
 //  - qualquer outro         -> texto (chat do usuário comum)
-// Para o chat também existe responderChatUsuario(), que devolve { texto, horarioTreino, trabalhoInicio, trabalhoFim }
+// Para o chat também existe responderChatUsuario(), que devolve { texto, cardapio, horarioTreino, trabalhoInicio, trabalhoFim }
 // =========================================================
 export default async function obterRespostaReceitas(mensagens = [], dadosUsuario = {}, contexto = "usuario_final") {
   if (contexto === "personal_ia") {
@@ -237,16 +237,16 @@ const FERRAMENTA_CARDAPIO = {
   type: "function",
   function: {
     name: "montar_cardapio",
-    description: "Gera o cardápio completo do dia com números conferidos pelo sistema. Use SEMPRE que a pessoa pedir dieta/cardápio/plano alimentar, pedir para refazer ou mudar o cardápio, ou responder à triagem (horário do treino / rotina).",
+    description: "Gera o cardápio completo do dia com números conferidos pelo sistema. Use SEMPRE que a pessoa pedir dieta/cardápio/plano alimentar, pedir para refazer ou mudar o cardápio, disser que atualizou a avaliação ou o peso, ou responder à triagem (horário do treino / rotina).",
     strict: true,
     parameters: {
       type: "object",
       additionalProperties: false,
       required: ["horarioTreino", "trabalhoInicio", "trabalhoFim", "rotina", "pedidosExtras"],
       properties: {
-        horarioTreino: { type: "string", description: "Horário do treino em HH:MM se a pessoa informou nesta conversa; senão string vazia." },
-        trabalhoInicio: { type: "string", description: "Hora em que entra no trabalho em HH:MM, se informou nesta conversa; senão string vazia." },
-        trabalhoFim: { type: "string", description: "Hora em que sai do trabalho em HH:MM, se informou nesta conversa; senão string vazia." },
+        horarioTreino: { type: "string", description: "Horário do treino em HH:MM só se a pessoa informou um horário novo na conversa; se for o do cadastro, string vazia." },
+        trabalhoInicio: { type: "string", description: "Hora em que entra no trabalho em HH:MM, só se informou um horário novo na conversa; senão string vazia." },
+        trabalhoFim: { type: "string", description: "Hora em que sai do trabalho em HH:MM, só se informou um horário novo na conversa; senão string vazia." },
         rotina: { type: "string", enum: ["casa", "marmita", "nao_informado"] },
         pedidosExtras: { type: "string", description: "Preferências ou pedidos feitos nesta conversa (ex.: 'sem peixe', 'café da manhã rápido'); senão string vazia." },
       },
@@ -263,6 +263,19 @@ const horaValida = (h) => {
   const m = String(h || "").match(/^(\d{1,2})[:h]?(\d{2})?$/);
   if (!m || Number(m[1]) > 23) return "";
   return `${m[1].padStart(2, "0")}:${m[2] || "00"}`;
+};
+
+// Depois de uma reavaliação, a conversa ainda tem os horários antigos: eles não podem valer mais que o cadastro
+const citaHora = (textos, hora, final) => {
+  const formato = new RegExp(`(^|\\D)0?${Number(hora.slice(0, 2))}${final}`, "i");
+  return (textos || []).some((t) => formato.test(String(t)));
+};
+const horaDaConversa = (hora, { textosAntesDaReavaliacao, textosRecentes } = {}) => {
+  const h = horaValida(hora);
+  if (!h) return "";
+  const minutos = h.slice(3);
+  const antiga = citaHora(textosAntesDaReavaliacao, h, minutos === "00" ? "\\s*(:00|h)" : `[:h]${minutos}`);
+  return antiga && !citaHora(textosRecentes, h, "(?!\\d)") ? "" : h; // "às 19", "19h" e "19:00" valem como horário novo
 };
 
 export async function responderChatUsuario(mensagens = [], dadosUsuario = {}) {
@@ -287,6 +300,11 @@ Você é uma inteligência artificial (não uma nutricionista registrada). Se pe
 
 ${blocoMetas(plano, refeicoes)}
 ${alertas.length ? `\nATENÇÃO (dados com ressalva):\n- ${alertas.join("\n- ")}\nMencione com delicadeza quando for relevante.` : ""}
+
+CADASTRO ATUAL (fonte oficial, já com a última reavaliação)
+- Peso ${perfil.peso}kg, altura ${perfil.altura}m, objetivo ${perfil.meta}${perfil.horarioTreino ? `, treino às ${perfil.horarioTreino}` : ""}${temExpediente(perfil) ? `, trabalho das ${perfil.trabalhoInicio} às ${perfil.trabalhoFim}` : ""}.${dadosUsuario.reavaliacao ? `\n- Última reavaliação: ${dadosUsuario.reavaliacao}.` : ""}
+- Estes dados valem mais que qualquer peso, meta, horário ou cardápio antigo que apareça na conversa. Nunca pergunte de novo o que já está aqui.
+- Peso, altura, objetivo e horários são alterados na aba Treino > Treino com Inteligência Artificial > botão "Reavaliar e gerar novo treino". Se a pessoa quiser mudar peso ou altura, explique esse caminho em uma frase e diga que calorias, água, treino, radar e cardápio se atualizam juntos. Não diga que você mesma alterou.
 ${plano.ajusteObjetivo ? `\nAJUSTE DO OBJETIVO: ${plano.ajusteObjetivo.texto}\nSe perguntarem sobre calorias, peso ou objetivo, explique isso com gentileza, sem julgar o corpo da pessoa.` : ""}
 
 FASE ATUAL DA CONVERSA: ${fase}
@@ -297,6 +315,7 @@ ${perfil.horarioTreino
         : "- Faça só 2 perguntas: (1) horário do treino; (2) horário em que trabalha (entrada e saída) e se precisa de marmita prática."}
 - Termine aí. NÃO entregue o cardápio nesta mensagem.`
       : `- CARDÁPIO: nunca escreva um cardápio você mesmo. Sempre que a pessoa pedir dieta/cardápio, pedir para refazer, ou responder à triagem (mesmo que só com o horário, ex.: "19:00"), chame a ferramenta montar_cardapio.
+- Se a pessoa disser que atualizou a avaliação, o peso ou os horários e quiser a dieta nova, chame montar_cardapio na hora, com o cadastro atual, sem fazer perguntas antes. Em "pedidosExtras", repita as preferências que ela já deu nesta conversa.
 - Se perguntar de treino: dê uma estrutura objetiva e recomende a aba "Biblioteca de Treinos" do app para vídeos e histórico de cargas.
 - Dúvidas pontuais (substituições, receitas, "posso comer X?"): responda direto, curto e prático, respeitando as metas.
 - Fora do tema saúde/treino/alimentação: responda em 1 frase e traga a conversa de volta.`}
@@ -330,9 +349,10 @@ ${blocoPerfil(perfil, plano)}`;
     // ---- A IA pediu um cardápio: geramos pelo motor validado ----
     let args = {};
     try { args = JSON.parse(chamada.function.arguments || "{}"); } catch { args = {}; }
-    const horarioTreino = horaValida(args.horarioTreino) || perfil.horarioTreino;
+    const novoHorario = horaDaConversa(args.horarioTreino, dadosUsuario);
+    const horarioTreino = novoHorario || perfil.horarioTreino;
     // Expediente novo só vale se a pessoa disse a entrada E a saída
-    const novoInicio = horaValida(args.trabalhoInicio), novoFim = horaValida(args.trabalhoFim);
+    const novoInicio = horaDaConversa(args.trabalhoInicio, dadosUsuario), novoFim = horaDaConversa(args.trabalhoFim, dadosUsuario);
     const trabalho = novoInicio && novoFim ? { trabalhoInicio: novoInicio, trabalhoFim: novoFim } : {};
     const perfilCardapio = { ...perfil, horarioTreino, ...trabalho };
     const observacoes = [
@@ -353,7 +373,7 @@ ${blocoPerfil(perfil, plano)}`;
       favoritos: /obrigat|gosta de|favorit|prefer/i.test(String(perfil.restricoes)),
     })}\n\nSe quiser trocar algum alimento, é só me falar! 💪\n\n${RODAPE_PARCEIRO}`;
 
-    return { texto, horarioTreino: horaValida(args.horarioTreino), ...trabalho };
+    return { texto, cardapio: true, horarioTreino: novoHorario, ...trabalho };
   } catch (err) {
     console.error("❌ ERRO NO SERVIÇO OPENAI (chat):", err.message);
     throw new Error(err.message);
