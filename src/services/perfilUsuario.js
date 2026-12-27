@@ -23,6 +23,10 @@ export const montarPerfil = (perfilExtraido = {}, user = {}) => ({
   lesoes: perfilExtraido.lesoes || user.lesoes || "Nenhuma",
 });
 
+// ✅ Com o cadastro feito, vale o que está no banco. Antes, um celular com o perfil antigo
+// na memória fazia o peso voltar atrás ao mandar mensagem no chat.
+export const perfilAtual = (doAparelho, user) => montarPerfil(user?.peso ? {} : doAparelho || {}, user || {});
+
 // ✅ Os mesmos números que a IA usa (para o painel do app mostrar igual ao chat)
 export const planoDoUsuario = (user) => {
   try {

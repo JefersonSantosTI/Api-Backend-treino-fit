@@ -2,9 +2,9 @@ import Usuario from "../controllers/Usuario.js";
 import { responderChatUsuario } from "../services/openai.service.js";
 import gerarDadosTreino from "../services/geradorTreinoIA.js";
 import { normalizarPerfil, alturaEmMetros } from "../services/calculosNutricionais.js";
-import { montarPerfil, planoDoUsuario, vipAtivo } from "../services/perfilUsuario.js";
+import { montarPerfil, perfilAtual, planoDoUsuario, vipAtivo } from "../services/perfilUsuario.js";
+import { MAX_HISTORICO, atualizarCardapioPendente, contextoDaConversa, temCardapio } from "../services/cardapioReavaliacao.service.js";
 
-const MAX_HISTORICO = 40; // mensagens guardadas no banco por usuário
 // Mensagens grátis no chat (o front mostra 5 + a mensagem automática de boas-vindas)
 const LIMITE_CHAT_GRATIS = Number(process.env.LIMITE_CHAT_GRATIS || 6);
 
@@ -41,11 +41,12 @@ export const perguntaReceita = async (req, res) => {
       });
     }
 
-    const perfil = montarPerfil(perfilExtraido, user);
+    const perfil = perfilAtual(perfilExtraido, user);
 
-    // ✅ Dados do quiz que vão para o banco: na próxima conversa a IA já sabe tudo
+    // ✅ Dados do quiz que vão para o banco: na próxima conversa a IA já sabe tudo.
+    // Com o cadastro já feito, quem muda os dados é a reavaliação (o aparelho pode estar com o perfil antigo)
     const camposPerfil = {};
-    if (perfilExtraido) {
+    if (perfilExtraido && !user.peso) {
       for (const campo of ["nome", "meta", "genero", "nivel", "diasTreino", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes", "lesoes"]) {
         if (perfilExtraido[campo]) camposPerfil[campo] = String(perfilExtraido[campo]).slice(0, 500);
       }
@@ -56,16 +57,18 @@ export const perguntaReceita = async (req, res) => {
     }
 
     const historico = user.historico || [];
-    const mensagensParaEnviar = historico.slice(-8).map((h) => ({ role: h.role || "user", content: h.content || "" }));
-    mensagensParaEnviar.push({ role: "user", content: mensagemAtual });
+    const { mensagens: mensagensParaEnviar, ...contexto } = contextoDaConversa(user, mensagemAtual);
 
-    const { texto: respostaIA, horarioTreino, trabalhoInicio, trabalhoFim } = await responderChatUsuario(mensagensParaEnviar, {
+    const { texto: respostaIA, cardapio, horarioTreino, trabalhoInicio, trabalhoFim } = await responderChatUsuario(mensagensParaEnviar, {
       ...perfil,
+      ...contexto,
       primeiraMensagem: historico.length === 0,
     });
     // ✅ Se a pessoa disse o horário do treino no chat ("19:00"), guarda no perfil
     if (horarioTreino) camposPerfil.horarioTreino = horarioTreino;
     if (trabalhoInicio && trabalhoFim) Object.assign(camposPerfil, { trabalhoInicio, trabalhoFim });
+    // O cardápio novo já saiu nesta resposta: não precisa refazer de novo ao abrir o chat
+    if (cardapio) camposPerfil["atualizacaoCardapio.status"] = "";
 
     // ✅ Gravação ATÔMICA ($push direto no banco). Antes era user.save(): se chegassem
     // 2 mensagens ao mesmo tempo, a segunda dava erro de versão ("soluço técnico").
@@ -105,7 +108,7 @@ export const gerarTreinoIA = async (req, res) => {
     const whatsappLimpo = limparWhats(whatsapp);
     const user = whatsappLimpo ? await buscarUsuario(whatsappLimpo) : null;
 
-    const dadosParaIA = montarPerfil(perfil || perfilExtraido || {}, user || {});
+    const dadosParaIA = perfilAtual(perfil || perfilExtraido, user);
     dadosParaIA.meta = objetivo || dadosParaIA.meta;
 
     const treinoData = await gerarDadosTreino(dadosParaIA.meta, dadosParaIA);
@@ -152,6 +155,7 @@ export const obterDadosUsuario = async (req, res) => {
       treinoIA: treinoSalvoEmLista(usuario),
       historicoPeso: (usuario.historicoPeso || []).slice(-12),
       plano: usuario.peso ? planoDoUsuario(usuario) : null,
+      cardapioPendente: vipAtivo(usuario) && Boolean(usuario.atualizacaoCardapio?.status),
       pago: vipAtivo(usuario),
       expiraEm: usuario.expiraEm || null,
     });
@@ -226,6 +230,11 @@ export const reavaliarUsuario = async (req, res) => {
     const sets = { peso };
     if (OBJETIVOS_VALIDOS.includes(req.body.meta)) sets.meta = req.body.meta;
     if (["Masculino", "Feminino"].includes(req.body.genero)) sets.genero = req.body.genero;
+    if (String(req.body.altura ?? "").trim()) {
+      const altura = alturaEmMetros(req.body.altura);
+      if (!(altura >= 1.2 && altura <= 2.3)) return res.status(400).json({ erro: "Confira a altura: digite em metros (1,60) ou em centímetros (160)." });
+      sets.altura = altura;
+    }
     for (const campo of ["diasTreino", "nivel", "lesoes", "horarioTreino", "trabalhoInicio", "trabalhoFim", "rotinaDia", "restricoes"]) {
       if (typeof req.body[campo] === "string") sets[campo] = req.body[campo].slice(0, 500);
     }
@@ -242,8 +251,14 @@ export const reavaliarUsuario = async (req, res) => {
     const entradas = historico.length ? [] : [{ data: antigo.createdAt || new Date(), peso: antigo.peso, meta: antigo.meta }];
     entradas.push({ data: new Date(), peso, meta: atualizado.meta });
 
+    // 🍽️ Quem já tem cardápio no chat recebe um novo, com estes dados, ao abrir o chat
+    const cardapioPendente = vipAtivo(antigo) && temCardapio(antigo.historico);
+
     await Usuario.updateOne({ _id: user._id }, {
-      $set: { ...sets, treinoCustomizado: JSON.stringify(treino) },
+      $set: {
+        ...sets, treinoCustomizado: JSON.stringify(treino),
+        ...(cardapioPendente && { atualizacaoCardapio: { status: "pendente", iniciadoEm: null } }),
+      },
       $push: { historicoPeso: { $each: entradas, $slice: -100 } },
     });
 
@@ -260,6 +275,7 @@ export const reavaliarUsuario = async (req, res) => {
         imc: perfilNovo.peso / (perfilNovo.altura * perfilNovo.altura),
       }),
       plano: planoDepois,
+      cardapioPendente,
       fase: treino.fase,
       treinoSemanal: treino.treinoSemanal,
       exerciciosRemovidosPorLesao: treino.exerciciosRemovidosPorLesao,
@@ -267,6 +283,20 @@ export const reavaliarUsuario = async (req, res) => {
   } catch (err) {
     console.error("❌ ERRO REAVALIAÇÃO:", err.message);
     res.status(500).json({ erro: "Não foi possível reavaliar agora. Tente de novo." });
+  }
+};
+
+// --- 4c. CARDÁPIO DEPOIS DA REAVALIAÇÃO ---
+// O chat chama ao abrir. Quando responde { atualizado: true }, o cardápio novo já está no histórico.
+export const atualizarCardapio = async (req, res) => {
+  try {
+    const user = await buscarUsuario(limparWhats(req.body.whatsapp));
+    if (!user) return res.status(404).json({ erro: "Usuário não encontrado." });
+    if (!vipAtivo(user)) return res.status(403).json({ erro: "🔒 O cardápio automático é do plano Premium.", requerPremium: true });
+    res.status(200).json({ atualizado: await atualizarCardapioPendente(user._id) });
+  } catch (err) {
+    console.error("❌ ERRO CARDÁPIO DA REAVALIAÇÃO:", err.message);
+    res.status(500).json({ erro: "Não foi possível atualizar o cardápio agora." });
   }
 };
 

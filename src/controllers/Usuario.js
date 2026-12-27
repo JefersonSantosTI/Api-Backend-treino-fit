@@ -68,9 +68,17 @@ const usuarioSchema = new mongoose.Schema({
         status: { type: String, default: "" }, // "gerando" | "pronto" | "falhou"
         iniciadoEm: { type: Date, default: null },
         objetivo: { type: String, default: "" },
+        assinatura: { type: String, default: "" }, // dados usados na análise: se mudarem (ex.: peso novo), ela é refeita
+        geracoes: { type: Number, default: 0 }, // quantas vezes a IA escreveu hoje (tem limite)
         foco: { type: String, default: "" },
         dica: { type: String, default: "" },
         analise: { type: String, default: "" }
+    },
+
+    // 🍽️ Depois da reavaliação, o cardápio do chat é refeito com os dados novos quando a pessoa abre o chat
+    atualizacaoCardapio: {
+        status: { type: String, default: "" }, // "" | "pendente" | "gerando"
+        iniciadoEm: { type: Date, default: null }
     },
 
     treinoCustomizado: { type: String, default: "" },
