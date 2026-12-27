@@ -114,8 +114,16 @@ export const processarWebhookKiwify = async (req, res) => {
     const libera = !bloqueia && STATUS_LIBERA_PERSONAL.includes(statusCompra)
       && !EVENTOS_SEM_PAGAMENTO.includes(tipoEvento);
 
+    // ✅ A Kiwify pode reenviar o mesmo aviso: o mesmo pedido não soma dias duas vezes
+    const chavePedido = evento?.order_id
+      ? [evento.order_id, tipoEvento, evento.approved_date || evento.updated_at].filter(Boolean).join("|") : "";
+    const repetido = libera && Boolean(chavePedido) && personal.ultimoPedidoKiwify === chavePedido;
+
     // Lógica de liberação/bloqueio
-    if (libera) {
+    if (repetido) {
+      console.log(`[KIWIFY] 🔁 Aviso repetido do pedido ${evento.order_id}: não somou dias de novo`);
+    } else if (libera) {
+      if (chavePedido) personal.ultimoPedidoKiwify = chavePedido;
       const nomeProduto = String(evento?.Product?.product_name || evento?.Product?.name || "").toLowerCase();
       const precoCentavos = Number(evento?.Commissions?.product_base_price || 0);
       const dias = DIAS_POR_PRECO_PERSONAL[precoCentavos] || (/anual/.test(nomeProduto) ? 366 : 31);

@@ -9,7 +9,9 @@ const PersonalSchema = new mongoose.Schema({
   assinaturaAtiva: { type: Boolean, default: false },
   // ✅ Até quando a licença PRO vale (renovada a cada pagamento da Kiwify).
   // Vazio = personal que pagou antes desta mudança: continua ativo como antes.
-  assinaturaExpiraEm: { type: Date }
+  assinaturaExpiraEm: { type: Date },
+  // ✅ Evita somar dias duas vezes se a Kiwify reenviar o mesmo aviso
+  ultimoPedidoKiwify: { type: String, default: "" }
 }, { timestamps: true });
 
 // ✅ Licença PRO vale só se estiver ativa E dentro do prazo
